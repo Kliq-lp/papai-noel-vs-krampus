@@ -30,20 +30,42 @@
       <button type="button" class="villain" data-villain="verde">💚<br><b>O VERDE NATALINO</b><small>peludo e sorrateiro</small></button>
     </div>
 
-    <button id="playBtn" type="button">▶ JOGAR</button>
-    <p class="controls">⌨️ Setas / WASD mover &nbsp;·&nbsp; ↑ voar &nbsp;·&nbsp; ESPAÇO arremessar presente<br>📱 Arraste o dedo pra mover &nbsp;·&nbsp; toque no botão 🎁 pra arremessar</p>
+    <div class="modes">
+      <button id="playBtn" type="button">🎁 MODO ENTREGA</button>
+      <button id="fightBtn" type="button">⚔️ MODO LUTA</button>
+    </div>
+    <p class="controls">🎁 Entrega: Setas/WASD mover · ESPAÇO arremessar presente · 📱 arraste o dedo<br>⚔️ Luta: ←→ mover · ↑/W pular · <b>A</b>/<b>S</b> soco · <b>Z</b>/<b>X</b> chute · <b>A+S+Z+X</b> especial · segurar ←/→ pra trás ou SHIFT defende</p>
     <p class="record">🏆 Recorde: <span id="record">0</span> presentes</p>
   </section>
 
   <section id="gameover" class="panel hidden">
     <h1 id="goTitle">🌅 O sol nasceu!</h1>
     <p class="sub" id="goText">A noite de Natal acabou.</p>
-    <p class="final">🎁 Presentes entregues: <b id="finalScore">0</b></p>
-    <p class="record">🏆 Recorde: <span id="finalRecord">0</span></p>
-    <button id="againBtn" type="button">↻ JOGAR DE NOVO</button>
+    <p class="final"><span id="finalLabel">🎁 Presentes entregues:</span> <b id="finalScore">0</b></p>
+    <p class="record"><span id="finalRecordLabel">🏆 Recorde:</span> <span id="finalRecord">0</span></p>
+    <div class="modes">
+      <button id="againBtn" type="button">↻ JOGAR DE NOVO</button>
+      <button id="menuBtn" type="button">🏠 MENU</button>
+    </div>
   </section>
 
   <button id="throwBtn" class="hidden" type="button" aria-label="Arremessar presente">🎁</button>
+
+  <div id="fightControls" class="hidden" aria-label="Controles do modo luta">
+    <div class="fc-left">
+      <button type="button" data-fc="left" aria-label="Mover para a esquerda">◀</button>
+      <button type="button" data-fc="right" aria-label="Mover para a direita">▶</button>
+      <button type="button" data-fc="jump" aria-label="Pular">⬆</button>
+      <button type="button" data-fc="block" aria-label="Defender">🛡️</button>
+    </div>
+    <div class="fc-right">
+      <button type="button" data-fc="a" class="fc-atk">A<small>soco</small></button>
+      <button type="button" data-fc="s" class="fc-atk strong">S<small>soco+</small></button>
+      <button type="button" data-fc="z" class="fc-atk kick">Z<small>chute</small></button>
+      <button type="button" data-fc="x" class="fc-atk kick strong">X<small>chute+</small></button>
+      <button type="button" data-fc="special" id="specialBtn" class="hidden">★<small>ESPECIAL</small></button>
+    </div>
+  </div>
 </main>
 <script src="script.js"></script>
 </body>
