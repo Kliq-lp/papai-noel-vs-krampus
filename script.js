@@ -1,1572 +1,930 @@
 'use strict';
-/* PAPAI NOEL vs KRAMPUS — jogo natalino em canvas
-   Entregue presentes nas chaminés acesas e fuja do vilão!
-   Vilões: Krampus (rápido) ou O Verde Natalino (sorrateiro). */
+/* PAPAI NOEL vs O VERDE / KRAMPUS — jogo de luta pixel art.
+   Sprites originais desenhados por código numa grade de pixels,
+   com muitos quadros por ação (windup/extensão/recuperação). */
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
 const W = canvas.width, H = canvas.height;
-const GROUND = H - 64;
-
+const FLOOR = H - 58;
 const $ = id => document.getElementById(id);
-const hud = $('hud'), menu = $('menu'), gameover = $('gameover'), throwBtn = $('throwBtn');
+const menuEl = $('menu'), overEl = $('gameover'), fcEl = $('fightControls'), specialBtn = $('specialBtn');
 
-/* ---------- estado ---------- */
-let state = 'menu'; // menu | playing | over
-let villainType = 'krampus';
-let score = 0, lives = 3, level = 1, timeLeft = 90, elapsed = 0;
-let record = Number(localStorage.getItem('noel-krampus-record') || 0);
-$('record').textContent = record;
+let villainType = 'verde';
+let state = 'menu';           // menu | fight | over
+let elapsed = 0, shake = 0, hitstop = 0, flashA = 0;
 
-const santa = { x: 140, y: 180, vx: 0, vy: 0, r: 26, face: 1, invuln: 0, bob: 0 };
-const villain = { x: W - 140, y: 200, vx: 0, vy: 0, r: 28, face: -1, wob: 0, dashCd: 3 };
-let gifts = [];        // presentes voando
-let particles = [];
-let houses = [];
-let snow = [];
-let stars = [];
-let throwCd = 0;
-let shake = 0;
-let flashMsg = '', flashT = 0;
-
-for (let i = 0; i < 160; i++) snow.push({ x: Math.random() * W, y: Math.random() * H, r: 1 + Math.random() * 2.6, s: .4 + Math.random() * 1.1, ph: Math.random() * 6.28 });
-for (let i = 0; i < 110; i++) stars.push({ x: Math.random() * W, y: Math.random() * 300, r: Math.random() * 1.6 + .4, tw: Math.random() * 6.28 });
-
-function makeHouses() {
-  houses = [];
-  const cols = ['#3b2f5e', '#4a2f4f', '#2f4460', '#503a2e', '#374a3a', '#46315e'];
-  let x = 18;
-  while (x < W - 110) {
-    const w = 104 + Math.random() * 46;
-    const h = 118 + Math.random() * 66;
-    houses.push({
-      x, w, h, top: GROUND - h, color: cols[(Math.random() * cols.length) | 0],
-      chimneyX: x + w * (.28 + Math.random() * .44),
-      lit: Math.random() < .75, done: false, glow: 0,
-      winSeed: Math.random() * 100
-    });
-    x += w + 14 + Math.random() * 22;
-  }
-  if (!houses.some(h => h.lit)) houses[0].lit = true;
-}
-makeHouses();
-
-/* ---------- áudio (WebAudio) ---------- */
+/* ---------------- áudio ---------------- */
 let audioCtx = null, muted = false;
 function beep(freq, dur, type, vol, slideTo) {
   if (muted) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const t = audioCtx.currentTime;
-    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
     o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
-    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(vol || .12, t);
-    g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    o.connect(g).connect(audioCtx.destination);
-    o.start(t); o.stop(t + dur);
-  } catch (e) { /* sem áudio, sem problema */ }
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+    g.gain.setValueAtTime(vol || .12, t); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+    o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + dur);
+  } catch (e) { /* sem áudio */ }
 }
 const sfx = {
-  bell: () => { beep(1568, .35, 'sine', .14); setTimeout(() => beep(2093, .4, 'sine', .1), 70); },
-  throwIt: () => beep(520, .22, 'triangle', .08, 980),
-  scare: () => { beep(196, .5, 'sawtooth', .12, 82); beep(233, .5, 'square', .05, 98); },
-  level: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, .3, 'triangle', .12), i * 110)),
-  over: () => [392, 330, 262].forEach((f, i) => setTimeout(() => beep(f, .45, 'triangle', .12), i * 220))
+  swing() { beep(900, .08, 'sawtooth', .035, 300); },
+  hit(strong) { beep(strong ? 150 : 210, .13, 'square', .14, 60); if (strong) beep(90, .2, 'sine', .18, 40); },
+  block() { beep(520, .07, 'triangle', .1, 380); },
+  jump() { beep(320, .14, 'sine', .07, 640); },
+  proj() { beep(660, .22, 'sawtooth', .06, 1320); },
+  spin() { beep(500, .3, 'sawtooth', .05, 1100); },
+  bell() { beep(1568, .35, 'sine', .1); setTimeout(() => beep(2093, .4, 'sine', .08), 90); },
+  ko() { beep(220, .7, 'sawtooth', .16, 40); setTimeout(() => sfx.bell(), 350); },
+  special() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, .22, 'square', .09), i * 80)); }
 };
-$('muteBtn').addEventListener('click', () => {
-  muted = !muted;
-  $('muteBtn').textContent = muted ? '🔇' : '🔔';
-});
+$('muteBtn').addEventListener('click', () => { muted = !muted; $('muteBtn').textContent = muted ? '🔇' : '🔔'; });
 
-/* ---------- entrada ---------- */
-const keys = {};
-addEventListener('keydown', e => {
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
-  const k = e.key.toLowerCase();
-  keys[k] = true;
-  if (k === 'm') { muted = !muted; $('muteBtn').textContent = muted ? '🔇' : '🔔'; }
-  if (state === 'fight') { fightKeyDown(k, e.repeat); return; }
-  if (e.key === ' ' && state === 'playing') throwGift();
-  if ((e.key === 'Enter' || e.key === ' ') && state === 'menu') startGame();
-  else if ((e.key === 'Enter' || e.key === ' ') && state === 'over') restartCurrent();
-});
-addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
-
-let pointer = null;
-function canvasPos(e) {
-  const r = canvas.getBoundingClientRect();
-  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
-}
-canvas.addEventListener('pointerdown', e => { pointer = canvasPos(e); canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener('pointermove', e => { if (pointer) pointer = canvasPos(e); });
-canvas.addEventListener('pointerup', () => { pointer = null; });
-canvas.addEventListener('pointercancel', () => { pointer = null; });
-throwBtn.addEventListener('pointerdown', e => { e.preventDefault(); if (state === 'playing') throwGift(); });
-
-document.querySelectorAll('.villain').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.villain').forEach(b => b.classList.remove('selected'));
-    btn.classList.add('selected');
-    villainType = btn.dataset.villain;
-    beep(villainType === 'krampus' ? 220 : 440, .18, 'triangle', .1);
-  });
-});
-let currentMode = 'delivery';
-function restartCurrent() { if (currentMode === 'fight') startFight(); else startGame(); }
-function backToMenu() {
-  state = 'menu';
-  hud.classList.add('hidden'); throwBtn.classList.add('hidden');
-  $('fightControls').classList.add('hidden');
-  gameover.classList.add('hidden'); menu.classList.remove('hidden');
-}
-$('playBtn').addEventListener('click', startGame);
-$('fightBtn').addEventListener('click', () => startFight());
-$('againBtn').addEventListener('click', restartCurrent);
-$('menuBtn').addEventListener('click', backToMenu);
-
-/* ---------- jogo ---------- */
-function startGame() {
-  currentMode = 'delivery';
-  $('fightControls').classList.add('hidden');
-  score = 0; lives = 3; level = 1; timeLeft = 90; elapsed = 0;
-  gifts = []; particles = []; throwCd = 0; shake = 0;
-  santa.x = 140; santa.y = 180; santa.vx = santa.vy = 0; santa.invuln = 0;
-  villain.x = W - 140; villain.y = 210; villain.vx = villain.vy = 0; villain.dashCd = 3;
-  makeHouses();
-  state = 'playing';
-  menu.classList.add('hidden'); gameover.classList.add('hidden');
-  hud.classList.remove('hidden'); throwBtn.classList.remove('hidden');
-  syncHud();
-  sfx.bell();
-}
-function syncHud() {
-  $('score').textContent = score;
-  $('timer').textContent = Math.max(0, Math.ceil(timeLeft));
-  $('lives').textContent = lives;
-  $('level').textContent = level;
-}
-function endGame(reason) {
-  state = 'over';
-  if (score > record) { record = score; localStorage.setItem('noel-krampus-record', record); }
-  $('record').textContent = record;
-  $('finalLabel').textContent = '🎁 Presentes entregues:';
-  $('finalScore').textContent = score;
-  $('finalRecordLabel').textContent = '🏆 Recorde:';
-  $('finalRecord').textContent = record;
-  if (reason === 'caught') {
-    $('goTitle').textContent = villainType === 'krampus' ? '👹 O Krampus te pegou!' : '💚 O Verde roubou o Natal!';
-    $('goText').textContent = 'Ele levou os presentes restantes no saco dele...';
-  } else {
-    $('goTitle').textContent = '🌅 O sol nasceu!';
-    $('goText').textContent = 'A noite de Natal acabou — hora do chocolate quente.';
-  }
-  hud.classList.add('hidden'); throwBtn.classList.add('hidden');
-  gameover.classList.remove('hidden');
-  sfx.over();
-}
-function throwGift() {
-  if (throwCd > 0) return;
-  throwCd = .38;
-  // mira na chaminé acesa mais próxima (ajuda de mira leve)
-  let target = null, best = 1e9;
-  for (const h of houses) {
-    if (!h.lit || h.done) continue;
-    const d = Math.abs(h.chimneyX - santa.x);
-    if (d < best) { best = d; target = h; }
-  }
-  const tx = target ? target.chimneyX : santa.x + santa.face * 160;
-  const ty = target ? target.top - 34 : santa.y + 60;
-  const dx = tx - santa.x, dy = ty - (santa.y + 10);
-  const dist = Math.max(60, Math.hypot(dx, dy));
-  const speed = 430;
-  gifts.push({
-    x: santa.x, y: santa.y + 12,
-    vx: dx / dist * speed, vy: dy / dist * speed - 90,
-    rot: 0, vr: (Math.random() - .5) * 10,
-    color: ['#e63946', '#2a9d8f', '#f4a261', '#9b5de5', '#ffd166'][(Math.random() * 5) | 0]
-  });
-  sfx.throwIt();
-}
-function burst(x, y, color, n) {
-  for (let i = 0; i < (n || 16); i++) {
-    const a = Math.random() * 6.28, s = 40 + Math.random() * 160;
-    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: .8, color });
+/* ---------------- util ---------------- */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+let particles = [], snow = [], stars = [];
+for (let i = 0; i < 150; i++) snow.push({ x: Math.random() * W, y: Math.random() * H, s: .5 + Math.random() * 1.2, ph: Math.random() * 6.28 });
+for (let i = 0; i < 90; i++) stars.push({ x: Math.random() * W, y: Math.random() * 240, tw: Math.random() * 6.28 });
+function burst(x, y, colors, n, spd) {
+  for (let i = 0; i < (n || 14); i++) {
+    const a = Math.random() * 6.28, s = 40 + Math.random() * (spd || 190);
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: .35 + Math.random() * .4, c: colors[i % colors.length], sz: 3 + (Math.random() * 3 | 0) });
   }
 }
-function flash(text) { flashMsg = text; flashT = 1.6; }
 
-function update(dt) {
-  elapsed += dt;
-  // neve sempre cai
-  for (const f of snow) {
-    f.y += f.s * 55 * dt; f.x += Math.sin(elapsed * 1.4 + f.ph) * 22 * dt;
-    if (f.y > H + 4) { f.y = -4; f.x = Math.random() * W; }
-  }
-  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt; }
-  particles = particles.filter(p => p.life > 0);
-  if (flashT > 0) flashT -= dt;
-  if (state !== 'playing') return;
-
-  timeLeft -= dt;
-  if (timeLeft <= 0) { timeLeft = 0; syncHud(); endGame('dawn'); return; }
-  throwCd = Math.max(0, throwCd - dt);
-  santa.invuln = Math.max(0, santa.invuln - dt);
-  shake = Math.max(0, shake - dt * 22);
-
-  /* --- Papai Noel --- */
-  const ACC = 1500, MAXV = 330;
-  let ax = 0, ay = 0;
-  if (keys['arrowleft'] || keys['a']) ax -= 1;
-  if (keys['arrowright'] || keys['d']) ax += 1;
-  if (keys['arrowup'] || keys['w']) ay -= 1;
-  if (keys['arrowdown'] || keys['s']) ay += 1;
-  if (pointer) {
-    const dx = pointer.x - santa.x, dy = pointer.y - santa.y;
-    if (Math.abs(dx) > 14) ax += Math.sign(dx) * Math.min(1, Math.abs(dx) / 90);
-    if (Math.abs(dy) > 14) ay += Math.sign(dy) * Math.min(1, Math.abs(dy) / 90);
-  }
-  santa.vx += ax * ACC * dt;
-  santa.vy += ay * ACC * dt;
-  santa.vy += 190 * dt; // gravidade leve: voar exige segurar ↑
-  santa.vx *= Math.pow(.12, dt); santa.vy *= Math.pow(.2, dt);
-  santa.vx = Math.max(-MAXV, Math.min(MAXV, santa.vx));
-  santa.vy = Math.max(-MAXV, Math.min(MAXV, santa.vy));
-  santa.x += santa.vx * dt; santa.y += santa.vy * dt;
-  santa.bob += dt * 6;
-  if (Math.abs(santa.vx) > 24) santa.face = Math.sign(santa.vx);
-  santa.x = Math.max(34, Math.min(W - 34, santa.x));
-  santa.y = Math.max(48, Math.min(GROUND - 30, santa.y));
-
-  /* --- Vilão (IA perseguidora) --- */
-  const baseSpeed = villainType === 'krampus' ? 128 : 112;
-  const vSpeed = baseSpeed + (level - 1) * 24 + elapsed * .55;
-  const dx = santa.x - villain.x, dy = santa.y - villain.y;
-  const dist = Math.max(1, Math.hypot(dx, dy));
-  villain.dashCd -= dt;
-  let mult = 1;
-  if (villainType === 'verde') {
-    // sorrateiro: aproxima devagar e dá bote quando está perto
-    mult = dist < 240 ? 1.55 : .82;
-  } else if (villain.dashCd <= 0 && dist < 330) {
-    mult = 2.15; // investida do Krampus
-    if (villain.dashCd < -.42) villain.dashCd = 3.4 - Math.min(1.4, level * .18);
-  }
-  villain.vx += (dx / dist * vSpeed * mult - villain.vx) * Math.min(1, dt * 2.4);
-  villain.vy += (dy / dist * vSpeed * mult - villain.vy) * Math.min(1, dt * 2.4);
-  villain.x += villain.vx * dt; villain.y += villain.vy * dt;
-  villain.wob += dt * 8;
-  if (Math.abs(villain.vx) > 16) villain.face = Math.sign(villain.vx);
-  villain.x = Math.max(34, Math.min(W - 34, villain.x));
-  villain.y = Math.max(48, Math.min(GROUND - 26, villain.y));
-
-  // pegou o Noel?
-  if (dist < santa.r + villain.r - 6 && santa.invuln <= 0) {
-    lives--; shake = 9; sfx.scare();
-    burst(santa.x, santa.y, '#ffffff', 22);
-    flash(lives > 0 ? '😱 Ele te pegou! -1 ❤️' : '😱 Pegou de vez!');
-    santa.invuln = 2;
-    santa.x = santa.x < W / 2 ? W - 120 : 120; santa.y = 150;
-    villain.x = W / 2; villain.y = 260;
-    syncHud();
-    if (lives <= 0) { endGame('caught'); return; }
-  }
-
-  /* --- presentes --- */
-  for (const g of gifts) {
-    g.vy += 620 * dt;
-    g.x += g.vx * dt; g.y += g.vy * dt; g.rot += g.vr * dt;
-    for (const h of houses) {
-      if (!h.lit || h.done) continue;
-      if (Math.abs(g.x - h.chimneyX) < 24 && Math.abs(g.y - (h.top - 30)) < 30) {
-        h.done = true; h.glow = 1; g.dead = true;
-        score++; timeLeft += 2;
-        burst(h.chimneyX, h.top - 34, '#ffd782', 20);
-        flash('🎁 Entregue! +2s');
-        sfx.bell();
-        if (houses.every(x => !x.lit || x.done)) {
-          level++; timeLeft += 12;
-          makeHouses();
-          flash('⭐ Nível ' + level + '! Vilão mais rápido!');
-          sfx.level();
-        }
-        syncHud();
-        break;
-      }
-    }
-    if (g.y > GROUND + 6) { g.dead = true; burst(g.x, GROUND, '#dfe9ff', 7); }
-  }
-  gifts = gifts.filter(g => !g.dead);
-  for (const h of houses) h.glow = Math.max(0, h.glow - dt * .7);
-  syncHud();
+/* =====================================================================
+   SPRITES — poses originais em "esqueleto" pixelado.
+   Origem nos pés, +x = direção encarada, y negativo = pra cima.
+   A animação interpola entre quadros-chave de cada ação.
+   ===================================================================== */
+function P(o) {
+  const base = { hip: [0, -86], chest: [2, -126], head: [6, -150],
+    shF: [10, -122], elF: [26, -104], haF: [38, -116],
+    shB: [-8, -122], elB: [-24, -104], haB: [-14, -92],
+    knF: [16, -46], ftF: [26, 0], knB: [-14, -46], ftB: [-28, 0], lean: 0, dy: 0 };
+  for (const k in o) base[k] = o[k];
+  return base;
 }
-
-/* ---------- desenho ---------- */
-function rr(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+const POSES = {
+  idle0: P({}),
+  idle1: P({ dy: -3, chest: [3, -129], head: [7, -153], haF: [40, -120], haB: [-12, -96], elF: [27, -107] }),
+  idle2: P({ dy: -5, chest: [4, -131], head: [8, -155], haF: [41, -123], haB: [-10, -99], knF: [17, -48], knB: [-15, -48] }),
+  idle3: P({ dy: -2, chest: [3, -128], head: [7, -152], haF: [39, -118], haB: [-13, -94] }),
+  walk0: P({ knF: [24, -52], ftF: [38, -6], knB: [-10, -42], ftB: [-24, 0], haF: [34, -110], haB: [-18, -98] }),
+  walk1: P({ dy: -3, knF: [18, -44], ftF: [30, 0], knB: [-18, -50], ftB: [-34, -8], haF: [40, -118], haB: [-10, -90] }),
+  walk2: P({ knF: [6, -48], ftF: [10, -2], knB: [-6, -48], ftB: [-14, -12], haF: [36, -112], haB: [-16, -96] }),
+  walk3: P({ knB: [10, -52], ftB: [22, -6], knF: [-8, -42], ftF: [-20, 0], haF: [32, -108], haB: [-20, -100] }),
+  walk4: P({ dy: -3, knB: [14, -44], ftB: [26, 0], knF: [-14, -50], ftF: [-30, -8], haF: [42, -120], haB: [-8, -88] }),
+  walk5: P({ knB: [2, -48], ftB: [4, -2], knF: [-4, -48], ftF: [-10, -12], haF: [37, -114], haB: [-15, -95] }),
+  jumpUp: P({ dy: -4, hip: [0, -92], chest: [4, -134], head: [8, -158], knF: [26, -58], ftF: [16, -26], knB: [-8, -56], ftB: [-26, -34], haF: [42, -140], haB: [-26, -128], elF: [28, -126], elB: [-24, -116] }),
+  jumpTop: P({ hip: [0, -90], chest: [5, -132], head: [9, -156], knF: [30, -62], ftF: [34, -30], knB: [-16, -58], ftB: [-34, -26], haF: [46, -132], haB: [-30, -118] }),
+  jumpFall: P({ hip: [0, -88], chest: [6, -130], head: [10, -154], knF: [22, -50], ftF: [30, -14], knB: [-18, -52], ftB: [-36, -20], haF: [44, -124], haB: [-28, -106] }),
+  land: P({ dy: 8, hip: [0, -70], chest: [6, -108], head: [10, -132], knF: [30, -34], ftF: [34, 0], knB: [-22, -34], ftB: [-34, 0], haF: [40, -98], haB: [-24, -84] }),
+  crouch: P({ dy: 10, hip: [-2, -52], chest: [8, -88], head: [14, -112], knF: [34, -30], ftF: [36, 0], knB: [-24, -26], ftB: [-32, 0], haF: [42, -86], haB: [-6, -72], elF: [28, -76], elB: [-14, -70] }),
+  block: P({ chest: [-2, -126], head: [0, -150], haF: [30, -128], elF: [22, -106], haB: [24, -104], elB: [8, -96], knF: [20, -46], ftF: [28, 0], knB: [-16, -46], ftB: [-32, 0] }),
+  crouchBlock: P({ dy: 10, hip: [-4, -52], chest: [4, -88], head: [10, -112], knF: [34, -30], ftF: [36, 0], knB: [-24, -26], ftB: [-32, 0], haF: [36, -96], elF: [26, -78], haB: [30, -74], elB: [12, -66] }),
+  jabWind: P({ chest: [-2, -126], head: [2, -150], haF: [24, -120], elF: [12, -104], haB: [-18, -96] }),
+  jabHit: P({ chest: [10, -128], head: [14, -152], shF: [18, -126], elF: [48, -128], haF: [80, -130], haB: [-20, -94], knF: [22, -46], ftF: [34, 0] }),
+  jabRec: P({ chest: [6, -127], head: [10, -151], elF: [36, -118], haF: [58, -124] }),
+  strWind: P({ chest: [-8, -124], head: [-4, -148], shF: [0, -120], elF: [-16, -102], haF: [-30, -118], haB: [30, -112], elB: [22, -98], knF: [12, -46], ftF: [20, 0], knB: [-18, -46], ftB: [-36, 0] }),
+  strHit: P({ chest: [16, -130], head: [20, -154], shF: [24, -130], elF: [58, -134], haF: [94, -138], haB: [-28, -90], elB: [-18, -104], knF: [28, -44], ftF: [44, 0], knB: [-20, -48], ftB: [-44, -4] }),
+  strRec: P({ chest: [10, -128], head: [14, -152], elF: [44, -122], haF: [68, -128], haB: [-18, -94] }),
+  lkWind: P({ knF: [26, -64], ftF: [18, -34], haF: [30, -112], haB: [-22, -100], chest: [0, -126] }),
+  lkHit: P({ chest: [-4, -128], head: [0, -152], knF: [52, -74], ftF: [86, -70], knB: [-10, -46], ftB: [-24, 0], haF: [24, -108], haB: [-30, -116], elB: [-24, -102] }),
+  lkRec: P({ knF: [34, -58], ftF: [48, -36], chest: [0, -127] }),
+  hkWind: P({ chest: [-10, -124], head: [-6, -148], knF: [8, -60], ftF: [-6, -30], haF: [-24, -112], haB: [26, -118], knB: [-12, -46], ftB: [-26, 0] }),
+  hkHit: P({ chest: [-14, -130], head: [-10, -154], knF: [56, -96], ftF: [96, -104], knB: [-8, -46], ftB: [-20, 0], haF: [-34, -120], haB: [18, -104], elF: [-22, -108] }),
+  hkRec: P({ chest: [-6, -128], knF: [40, -76], ftF: [58, -58], haF: [16, -110], haB: [-20, -100] }),
+  crPunchWind: P({ dy: 10, hip: [-2, -52], chest: [4, -88], head: [10, -112], knF: [34, -30], ftF: [36, 0], knB: [-24, -26], ftB: [-32, 0], haF: [30, -84], elF: [20, -72] }),
+  crPunchHit: P({ dy: 10, hip: [2, -52], chest: [14, -90], head: [20, -114], knF: [36, -30], ftF: [40, 0], knB: [-24, -26], ftB: [-34, 0], shF: [20, -92], elF: [50, -94], haF: [82, -96], haB: [-12, -70] }),
+  crKickWind: P({ dy: 12, hip: [-4, -50], chest: [2, -86], head: [8, -110], knF: [30, -28], ftF: [30, 0], knB: [-22, -26], ftB: [-30, 0], haF: [34, -82], haB: [-14, -70] }),
+  crKickHit: P({ dy: 14, hip: [-8, -46], chest: [-2, -84], head: [4, -108], knF: [54, -26], ftF: [92, -16], knB: [-26, -24], ftB: [-38, 0], haF: [20, -78], haB: [-30, -88] }),
+  airPunch: P({ chest: [10, -130], head: [14, -154], shF: [18, -128], elF: [50, -124], haF: [82, -118], knF: [28, -60], ftF: [20, -28], knB: [-14, -56], ftB: [-32, -30], haB: [-26, -112] }),
+  airKick: P({ chest: [-2, -130], head: [2, -154], knF: [54, -82], ftF: [92, -88], knB: [-16, -56], ftB: [-34, -28], haF: [26, -112], haB: [-30, -122] }),
+  projCharge: P({ chest: [-6, -124], head: [-2, -148], haF: [-26, -104], elF: [-14, -96], haB: [34, -118], elB: [26, -102], knF: [14, -46], ftF: [24, 0], knB: [-18, -46], ftB: [-38, 0] }),
+  projThrow: P({ chest: [14, -130], head: [18, -154], shF: [22, -128], elF: [54, -130], haF: [88, -132], haB: [-26, -96], knF: [26, -44], ftF: [40, 0], knB: [-20, -48], ftB: [-42, -2] }),
+  projRec: P({ chest: [8, -128], head: [12, -152], elF: [40, -120], haF: [62, -126] }),
+  hurtL: P({ chest: [-8, -124], head: [-8, -146], haF: [20, -100], elF: [16, -92], haB: [-28, -104], knF: [12, -46], ftF: [18, 0], knB: [-18, -46], ftB: [-36, 0] }),
+  hurtH: P({ chest: [-16, -120], head: [-18, -140], haF: [8, -92], elF: [2, -84], haB: [-36, -112], elB: [-28, -96], knF: [8, -44], ftF: [10, -2], knB: [-22, -48], ftB: [-44, -6] }),
+  launched: P({ hip: [0, -80], chest: [-18, -104], head: [-30, -118], haF: [16, -140], elF: [4, -124], haB: [-44, -84], knF: [30, -52], ftF: [44, -70], knB: [-6, -40], ftB: [-30, -18] }),
+  koDown: P({ hip: [-30, -16], chest: [-64, -20], head: [-92, -22], haF: [-70, -44], elF: [-56, -32], haB: [-84, -6], knF: [6, -30], ftF: [34, -8], knB: [-2, -12], ftB: [26, 0] }),
+  getup: P({ dy: 12, hip: [-6, -44], chest: [2, -78], head: [8, -102], knF: [32, -26], ftF: [34, 0], knB: [-20, -22], ftB: [-28, 0], haF: [36, -60], haB: [-10, -54] }),
+  win0: P({ dy: -2, haF: [30, -168], elF: [24, -144], haB: [-16, -94], chest: [2, -128], head: [6, -154] }),
+  win1: P({ dy: -8, haF: [34, -176], elF: [26, -150], haB: [-20, -100], knF: [18, -50], ftF: [28, -6], chest: [3, -132], head: [7, -158] }),
+  specPose: P({ dy: -6, chest: [0, -132], head: [4, -158], haF: [44, -166], elF: [30, -146], haB: [-40, -160], elB: [-28, -140], knF: [22, -50], ftF: [34, 0], knB: [-20, -50], ftB: [-38, 0] })
+};
+function lerpPose(a, b, t) {
+  const o = { lean: lerp(a.lean || 0, b.lean || 0, t), dy: lerp(a.dy || 0, b.dy || 0, t) };
+  for (const k of ['hip','chest','head','shF','elF','haF','shB','elB','haB','knF','ftF','knB','ftB'])
+    o[k] = [lerp(a[k][0], b[k][0], t), lerp(a[k][1], b[k][1], t)];
+  return o;
 }
-function drawBackground() {
-  const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, '#0a1436'); sky.addColorStop(.55, '#16265c'); sky.addColorStop(1, '#27407c');
-  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
-  for (const s of stars) {
-    ctx.globalAlpha = .45 + .55 * Math.abs(Math.sin(elapsed * 1.6 + s.tw));
-    ctx.fillStyle = '#fff8e0';
-    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.29); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  // lua
-  const mg = ctx.createRadialGradient(836, 84, 8, 836, 84, 90);
-  mg.addColorStop(0, 'rgba(255,244,200,.85)'); mg.addColorStop(1, 'rgba(255,244,200,0)');
-  ctx.fillStyle = mg; ctx.fillRect(730, -10, 220, 200);
-  ctx.fillStyle = '#fdf3cf'; ctx.beginPath(); ctx.arc(836, 84, 34, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#e9dcb4';
-  [[824, 72, 6], [848, 96, 8], [838, 66, 4]].forEach(c => { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, 6.29); ctx.fill(); });
-  // colinas
-  ctx.fillStyle = '#1d3268';
-  ctx.beginPath(); ctx.moveTo(0, GROUND + 6);
-  for (let x = 0; x <= W; x += 40) ctx.lineTo(x, GROUND - 26 - Math.sin(x * .011 + 2) * 26);
-  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.fill();
-  // chão de neve
-  const gr = ctx.createLinearGradient(0, GROUND, 0, H);
-  gr.addColorStop(0, '#eef4ff'); gr.addColorStop(1, '#b9cdee');
-  ctx.fillStyle = gr; ctx.fillRect(0, GROUND, W, H - GROUND);
-  ctx.fillStyle = 'rgba(255,255,255,.85)';
-  for (let x = 0; x < W; x += 46) { ctx.beginPath(); ctx.ellipse(x + 20, GROUND + 4, 30, 7, 0, 0, 6.29); ctx.fill(); }
-}
-const LIGHT_COLORS = ['#ff5d5d', '#ffd166', '#5dff8f', '#5dc9ff', '#ff8ff5'];
-function drawHouse(h, idx) {
-  const roofH = 42;
-  // corpo
-  ctx.fillStyle = h.color;
-  rr(h.x, h.top, h.w, h.h, 4); ctx.fill();
-  // telhado com neve
-  ctx.fillStyle = '#5a2d3a';
-  ctx.beginPath();
-  ctx.moveTo(h.x - 10, h.top + 4); ctx.lineTo(h.x + h.w / 2, h.top - roofH); ctx.lineTo(h.x + h.w + 10, h.top + 4);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(h.x - 8, h.top + 1); ctx.lineTo(h.x + h.w / 2, h.top - roofH + 2); ctx.lineTo(h.x + h.w + 8, h.top + 1);
-  ctx.stroke();
-  // chaminé
-  const cy = h.top - roofH * .62;
-  ctx.fillStyle = '#7a4a3a';
-  ctx.fillRect(h.chimneyX - 11, cy - 26, 22, 34);
-  ctx.fillStyle = '#fff'; ctx.fillRect(h.chimneyX - 13, cy - 30, 26, 7);
-  if (h.lit && !h.done) {
-    // alvo brilhante + fumaça
-    const pulse = .6 + .4 * Math.sin(elapsed * 5 + idx);
-    ctx.save();
-    ctx.globalAlpha = .55 * pulse;
-    const g = ctx.createRadialGradient(h.chimneyX, cy - 34, 2, h.chimneyX, cy - 34, 42);
-    g.addColorStop(0, '#ffd782'); g.addColorStop(1, 'rgba(255,215,130,0)');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(h.chimneyX, cy - 34, 42, 0, 6.29); ctx.fill();
-    ctx.restore();
-    ctx.font = '17px serif'; ctx.textAlign = 'center';
-    ctx.fillText('⬇️', h.chimneyX, cy - 44 - Math.sin(elapsed * 4 + idx) * 4);
-    ctx.fillStyle = 'rgba(255,255,255,.55)';
-    for (let i = 0; i < 3; i++) {
-      const t = (elapsed * .5 + i / 3 + idx * .13) % 1;
-      ctx.globalAlpha = .5 * (1 - t);
-      ctx.beginPath(); ctx.arc(h.chimneyX + Math.sin(t * 7 + idx) * 6, cy - 38 - t * 44, 5 + t * 9, 0, 6.29); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-  if (h.done) {
-    ctx.font = '19px serif'; ctx.textAlign = 'center';
-    ctx.fillText('✅', h.chimneyX, cy - 40);
-    if (h.glow > 0) {
-      ctx.save(); ctx.globalAlpha = h.glow * .6;
-      ctx.fillStyle = '#ffd782';
-      ctx.beginPath(); ctx.arc(h.chimneyX, cy - 34, 50 * (1.4 - h.glow), 0, 6.29); ctx.fill();
-      ctx.restore();
+function animPose(frames, t) {
+  if (t <= frames[0][0]) return POSES[frames[0][1]];
+  for (let i = 1; i < frames.length; i++) {
+    if (t <= frames[i][0]) {
+      const a = frames[i - 1], b = frames[i];
+      return lerpPose(POSES[a[1]], POSES[b[1]], b[0] === a[0] ? 1 : (t - a[0]) / (b[0] - a[0]));
     }
   }
-  // janelas
-  const cols = Math.max(2, Math.floor(h.w / 42)), rows = Math.max(2, Math.floor(h.h / 52));
-  for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
-    const wx = h.x + 14 + c * (h.w - 34) / Math.max(1, cols - 1) - 8;
-    const wy = h.top + 20 + r * 46;
-    const on = Math.sin(h.winSeed + c * 7.3 + r * 13.7) > -.25;
-    ctx.fillStyle = on ? '#ffd98a' : '#1a2447';
-    rr(wx, wy, 17, 23, 3); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.moveTo(wx + 8.5, wy); ctx.lineTo(wx + 8.5, wy + 23);
-    ctx.moveTo(wx, wy + 11.5); ctx.lineTo(wx + 17, wy + 11.5); ctx.stroke();
-  }
-  // porta + guirlanda
-  ctx.fillStyle = '#40251f';
-  rr(h.x + h.w / 2 - 13, GROUND - 44, 26, 44, 8); ctx.fill();
-  ctx.strokeStyle = '#2e7d46'; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.arc(h.x + h.w / 2, GROUND - 32, 8, 0, 6.29); ctx.stroke();
-  ctx.fillStyle = '#e63946'; ctx.beginPath(); ctx.arc(h.x + h.w / 2, GROUND - 24, 3.4, 0, 6.29); ctx.fill();
-  // luzinhas no beiral
-  for (let i = 0; i <= 8; i++) {
-    const t = i / 8;
-    const lx = h.x - 6 + t * (h.w + 12);
-    const ly = h.top + 8 + Math.sin(t * Math.PI) * 9;
-    const on = Math.sin(elapsed * 6 + i * 1.7 + idx * 2.3) > -.2;
-    ctx.fillStyle = LIGHT_COLORS[(i + idx) % LIGHT_COLORS.length];
-    ctx.globalAlpha = on ? 1 : .25;
-    ctx.beginPath(); ctx.arc(lx, ly, 3.4, 0, 6.29); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
+  return POSES[frames[frames.length - 1][1]];
 }
-function drawTree(x, s) {
-  ctx.fillStyle = '#5a3d27'; ctx.fillRect(x - 4 * s, GROUND - 14 * s, 8 * s, 14 * s);
-  for (let i = 0; i < 3; i++) {
-    const w = (44 - i * 11) * s, y = GROUND - (14 + i * 30) * s;
-    ctx.fillStyle = i % 2 ? '#1e5c3a' : '#247047';
-    ctx.beginPath();
-    ctx.moveTo(x - w / 2, y); ctx.lineTo(x, y - 40 * s); ctx.lineTo(x + w / 2, y);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,.8)';
-    ctx.beginPath(); ctx.ellipse(x, y - 34 * s, 9 * s, 4 * s, 0, 0, 6.29); ctx.fill();
-  }
-  for (let i = 0; i < 9; i++) {
-    const a = i * 2.4, yy = GROUND - (26 + i * 10) * s;
-    ctx.fillStyle = LIGHT_COLORS[i % LIGHT_COLORS.length];
-    ctx.globalAlpha = Math.sin(elapsed * 7 + i * 2) > -.3 ? 1 : .3;
-    ctx.beginPath(); ctx.arc(x + Math.sin(a) * 13 * s, yy, 3 * s, 0, 6.29); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  ctx.font = `${15 * s}px serif`; ctx.textAlign = 'center';
-  ctx.fillText('⭐', x, GROUND - 112 * s);
+
+/* ---------------- paletas / identidade ---------------- */
+const CHARS = {
+  santa:   { name: 'PAPAI NOEL', skin: '#f2b98a', suit: '#d92b3a', suitD: '#9e1626', trim: '#ffffff',
+             pants: '#c22433', boot: '#3a2418', glove: '#ffffff', belt: '#2b1c12', buckle: '#ffd166',
+             hair: '#ffffff', accent: '#ffd166' },
+  verde:   { name: 'O VERDE', skin: '#7ec850', suit: '#4d9b2f', suitD: '#2f6b1c', trim: '#b8e986',
+             pants: '#3c7d24', boot: '#4a2f16', glove: '#8fd95e', belt: '#5a3a1a', buckle: '#c9a227',
+             hair: '#a8e063', accent: '#d8ff7a' },
+  krampus: { name: 'KRAMPUS', skin: '#8a5a3b', suit: '#4a2c20', suitD: '#2c1a12', trim: '#c9b8a3',
+             pants: '#38221a', boot: '#1c100a', glove: '#6e452a', belt: '#191008', buckle: '#ffd166',
+             hair: '#241610', accent: '#ff5d5d' }
+};
+const PX = 5; // tamanho do "pixel" do sprite
+function pxRect(x, y, w, h, c) {
+  ctx.fillStyle = c;
+  ctx.fillRect(Math.round(x / PX) * PX, Math.round(y / PX) * PX, Math.max(PX, Math.round(w / PX) * PX), Math.max(PX, Math.round(h / PX) * PX));
 }
-function drawSanta() {
-  const { x, y, face } = santa;
-  const bobY = Math.sin(santa.bob) * 3;
+/* membro grosso pixelado entre dois pontos (com contorno) */
+function limb(a, b, thick, color, outline) {
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]), steps = Math.max(1, Math.round(d / (PX * .8)));
+  for (let i = 0; i <= steps; i++) {
+    const x = lerp(a[0], b[0], i / steps), y = lerp(a[1], b[1], i / steps);
+    pxRect(x - thick / 2 - 2, y - thick / 2 - 2, thick + 4, thick + 4, outline);
+  }
+  for (let i = 0; i <= steps; i++) {
+    const x = lerp(a[0], b[0], i / steps), y = lerp(a[1], b[1], i / steps);
+    pxRect(x - thick / 2, y - thick / 2, thick, thick, color);
+  }
+}
+function pxCircle(cx, cy, r, c) {
+  for (let y = -r; y <= r; y += PX) for (let x = -r; x <= r; x += PX)
+    if (x * x + y * y <= r * r) pxRect(cx + x - PX / 2, cy + y - PX / 2, PX, PX, c);
+}
+/* Desenha o lutador a partir da pose. f: lutador; pose já em coords locais. */
+function drawFighter(f, pose) {
+  const ch = CHARS[f.type];
+  const flash = f.flashT > 0;
+  const C = k => flash ? '#ffffff' : ch[k];
   ctx.save();
-  ctx.translate(x, y + bobY);
-  if (santa.invuln > 0 && Math.sin(elapsed * 22) > 0) ctx.globalAlpha = .35;
-  ctx.scale(face, 1);
-  // saco de presentes nas costas
-  ctx.fillStyle = '#8a5a2b';
-  ctx.beginPath(); ctx.ellipse(-24, 2, 17, 21, .3, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#e63946'; ctx.fillRect(-34, -20, 13, 13);
-  ctx.fillStyle = '#ffd166'; ctx.fillRect(-29, -20, 3.4, 13);
-  ctx.fillStyle = '#2a9d8f'; ctx.fillRect(-22, -24, 11, 11);
-  // pernas / botas
-  const kick = Math.sin(santa.bob * 1.6) * 7;
-  ctx.strokeStyle = '#b31b2e'; ctx.lineWidth = 10; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(-4, 22); ctx.lineTo(-10 + kick, 38); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(8, 22); ctx.lineTo(14 - kick, 38); ctx.stroke();
-  ctx.fillStyle = '#26221f';
-  ctx.beginPath(); ctx.ellipse(-8 + kick, 41, 9, 5.5, 0, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(16 - kick, 41, 9, 5.5, 0, 0, 6.29); ctx.fill();
-  // corpo
-  ctx.fillStyle = '#d62839';
-  ctx.beginPath(); ctx.ellipse(0, 4, 24, 27, 0, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.ellipse(7, 8, 12, 20, 0, 0, 6.29); ctx.fill(); // barriga/barba base
-  ctx.fillStyle = '#26221f'; ctx.fillRect(-22, 16, 44, 9); // cinto
-  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3.4; ctx.strokeRect(-6, 15, 13, 11);
-  // braço
-  ctx.strokeStyle = '#d62839'; ctx.lineWidth = 11;
-  ctx.beginPath(); ctx.moveTo(12, -4); ctx.lineTo(28, 8 + Math.sin(santa.bob * 1.6) * 5); ctx.stroke();
-  ctx.fillStyle = '#f6c79b'; ctx.beginPath(); ctx.arc(29, 9 + Math.sin(santa.bob * 1.6) * 5, 6.4, 0, 6.29); ctx.fill();
-  // cabeça + barba
-  ctx.fillStyle = '#f6c79b'; ctx.beginPath(); ctx.arc(4, -28, 15, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.ellipse(10, -14, 13, 17, -.25, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(2, -19, 12, 10, 0, 0, 6.29); ctx.fill();
-  // rosto
-  ctx.fillStyle = '#26221f'; ctx.beginPath(); ctx.arc(12, -31, 2.3, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#f2a18a'; ctx.beginPath(); ctx.arc(17, -25, 4.6, 0, 6.29); ctx.fill(); // nariz/bochecha
-  // gorro
-  ctx.fillStyle = '#d62839';
-  ctx.beginPath();
-  ctx.moveTo(-12, -38); ctx.quadraticCurveTo(2, -62, 26, -50);
-  ctx.quadraticCurveTo(34, -44, 26, -38); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#fff'; rr(-14, -42, 34, 9, 4.5); ctx.fill();
-  ctx.beginPath(); ctx.arc(28, -44, 7, 0, 6.29); ctx.fill();
-  ctx.restore();
-}
-function drawVillain() {
-  const { x, y, face } = villain;
-  const wobY = Math.sin(villain.wob) * 4;
-  ctx.save();
-  ctx.translate(x, y + wobY);
-  ctx.scale(face, 1);
-  if (villainType === 'krampus') {
-    // corpo peludo escuro
-    ctx.fillStyle = '#3a2a33';
-    ctx.beginPath(); ctx.ellipse(0, 6, 23, 29, 0, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#57404e';
-    ctx.beginPath(); ctx.ellipse(6, 12, 13, 19, 0, 0, 6.29); ctx.fill();
-    // pernas de bode + cascos
-    const kick = Math.sin(villain.wob * 1.7) * 8;
-    ctx.strokeStyle = '#3a2a33'; ctx.lineWidth = 10; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-5, 26); ctx.lineTo(-12 + kick, 42); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(9, 26); ctx.lineTo(16 - kick, 42); ctx.stroke();
-    ctx.fillStyle = '#17121a';
-    ctx.beginPath(); ctx.ellipse(-10 + kick, 45, 9, 5, 0, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(18 - kick, 45, 9, 5, 0, 0, 6.29); ctx.fill();
-    // braços com garras
-    ctx.strokeStyle = '#3a2a33'; ctx.lineWidth = 10;
-    ctx.beginPath(); ctx.moveTo(12, -2); ctx.lineTo(32, 8 + Math.sin(villain.wob * 1.7) * 6); ctx.stroke();
-    ctx.strokeStyle = '#e8ddc9'; ctx.lineWidth = 2.6;
-    for (let i = -1; i <= 1; i++) {
-      ctx.beginPath();
-      ctx.moveTo(33, 8 + Math.sin(villain.wob * 1.7) * 6 + i * 4);
-      ctx.lineTo(42, 10 + Math.sin(villain.wob * 1.7) * 6 + i * 6);
-      ctx.stroke();
-    }
-    // cabeça
-    ctx.fillStyle = '#6e4a3f'; ctx.beginPath(); ctx.arc(4, -28, 16, 0, 6.29); ctx.fill();
-    // chifres curvos
-    ctx.strokeStyle = '#d9c8a3'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-6, -40); ctx.quadraticCurveTo(-26, -56, -18, -70); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(14, -42); ctx.quadraticCurveTo(28, -62, 16, -74); ctx.stroke();
-    // olhos vermelhos + língua
-    ctx.fillStyle = '#ff3b30';
-    ctx.beginPath(); ctx.arc(11, -32, 3.2, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.arc(20, -31, 2.7, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.moveTo(8, -20); ctx.lineTo(12, -13); ctx.lineTo(15, -20); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#c94f7c';
-    ctx.beginPath(); ctx.ellipse(17, -14 + Math.sin(villain.wob * 2) * 2, 4, 8, .3, 0, 6.29); ctx.fill();
-    // sinos e correntes
-    ctx.strokeStyle = '#9aa3b2'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(-16, 4); ctx.quadraticCurveTo(2, 16, 18, 4); ctx.stroke();
-    ctx.fillStyle = '#ffd166';
-    [-8, 3, 13].forEach(bx => { ctx.beginPath(); ctx.arc(bx, 12 - Math.abs(bx) * .28, 4.4, 0, 6.29); ctx.fill(); });
-  } else {
-    /* O Verde Natalino — peludo verde de gorro (genérico) */
-    ctx.fillStyle = '#4c8a2f';
-    ctx.beginPath(); ctx.ellipse(0, 6, 22, 30, 0, 0, 6.29); ctx.fill();
-    // pelos
-    ctx.strokeStyle = '#3c7024'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-    for (let i = 0; i < 14; i++) {
-      const a = i / 14 * 6.28;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * 18, 6 + Math.sin(a) * 25);
-      ctx.lineTo(Math.cos(a) * 26, 6 + Math.sin(a) * 33);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#79b34d';
-    ctx.beginPath(); ctx.ellipse(6, 13, 12, 18, 0, 0, 6.29); ctx.fill();
-    // pernas compridas
-    const kick = Math.sin(villain.wob * 1.5) * 9;
-    ctx.strokeStyle = '#4c8a2f'; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.moveTo(-5, 28); ctx.lineTo(-13 + kick, 44); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(9, 28); ctx.lineTo(17 - kick, 44); ctx.stroke();
-    ctx.fillStyle = '#3c7024';
-    ctx.beginPath(); ctx.ellipse(-10 + kick, 47, 10, 5, 0, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(20 - kick, 47, 10, 5, 0, 0, 6.29); ctx.fill();
-    // braço comprido com dedos
-    ctx.strokeStyle = '#4c8a2f'; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.moveTo(12, -2); ctx.quadraticCurveTo(30, 2, 36, 14 + Math.sin(villain.wob * 1.5) * 5); ctx.stroke();
-    ctx.lineWidth = 3.4;
-    for (let i = -1; i <= 1; i++) {
-      ctx.beginPath();
-      ctx.moveTo(36, 14 + Math.sin(villain.wob * 1.5) * 5 + i * 3);
-      ctx.lineTo(45, 16 + Math.sin(villain.wob * 1.5) * 5 + i * 6);
-      ctx.stroke();
-    }
-    // cabeça verde, focinho e sorriso malvado
-    ctx.fillStyle = '#5da23a'; ctx.beginPath(); ctx.arc(5, -29, 16, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(16, -22, 11, 8, 0, 0, 6.29); ctx.fill();
-    ctx.strokeStyle = '#274d15'; ctx.lineWidth = 2.8;
-    ctx.beginPath(); ctx.arc(14, -24, 8, .15, 2.2); ctx.stroke();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.moveTo(18, -19); ctx.lineTo(21, -13); ctx.lineTo(23, -19); ctx.closePath(); ctx.fill();
-    // olhos amarelos
-    ctx.fillStyle = '#ffd94d';
-    ctx.beginPath(); ctx.ellipse(11, -34, 4.6, 3.4, -.3, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#1d2b12'; ctx.beginPath(); ctx.arc(12.4, -34, 1.8, 0, 6.29); ctx.fill();
-    ctx.strokeStyle = '#274d15'; ctx.lineWidth = 3.4;
-    ctx.beginPath(); ctx.moveTo(4, -41); ctx.lineTo(17, -38); ctx.stroke(); // sobrancelha brava
-    // gorro de Natal torto
-    ctx.fillStyle = '#d62839';
-    ctx.beginPath();
-    ctx.moveTo(-10, -40); ctx.quadraticCurveTo(0, -66, 30, -54);
-    ctx.quadraticCurveTo(38, -48, 28, -40); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#fff'; rr(-12, -44, 32, 8.6, 4.3); ctx.fill();
-    ctx.beginPath(); ctx.arc(31, -47, 6.6, 0, 6.29); ctx.fill();
-    // saco roubado
-    ctx.fillStyle = '#6e4a2f';
-    ctx.beginPath(); ctx.ellipse(-25, 4, 15, 19, .3, 0, 6.29); ctx.fill();
+  ctx.translate(Math.round(f.x), Math.round(f.y + (pose.dy || 0)));
+  ctx.scale(f.face, 1);
+  if (f.spinning) { // chute giratório: corpo gira como helicóptero
+    ctx.translate(0, -86); ctx.rotate(f.spinAngle); ctx.translate(0, 86);
   }
-  ctx.restore();
-}
-function drawGift(g) {
-  ctx.save(); ctx.translate(g.x, g.y); ctx.rotate(g.rot);
-  ctx.fillStyle = g.color; rr(-11, -11, 22, 22, 3); ctx.fill();
-  ctx.fillStyle = '#ffd166'; ctx.fillRect(-2.4, -11, 4.8, 22); ctx.fillRect(-11, -2.4, 22, 4.8);
-  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.6;
-  ctx.beginPath(); ctx.ellipse(-5, -14, 5, 3.4, -.6, 0, 6.29); ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(5, -14, 5, 3.4, .6, 0, 6.29); ctx.stroke();
-  ctx.restore();
-}
-function draw() {
-  ctx.save();
-  if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
-  drawBackground();
-  houses.forEach(drawHouse);
-  drawTree(52, .92); drawTree(W - 46, 1.05); drawTree(W / 2 + 190, .7);
-  // boneco de neve
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(118, GROUND - 16, 17, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.arc(118, GROUND - 42, 12, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#26221f';
-  ctx.beginPath(); ctx.arc(114, GROUND - 45, 1.9, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.arc(122, GROUND - 45, 1.9, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#f4842c';
-  ctx.beginPath(); ctx.moveTo(118, GROUND - 41); ctx.lineTo(132, GROUND - 38); ctx.lineTo(118, GROUND - 37); ctx.fill();
-  ctx.strokeStyle = '#e63946'; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.moveTo(108, GROUND - 32); ctx.lineTo(128, GROUND - 32); ctx.stroke();
-
-  for (const g of gifts) drawGift(g);
-  drawVillain();
-  drawSanta();
-  for (const p of particles) {
-    ctx.globalAlpha = Math.max(0, p.life);
-    ctx.fillStyle = p.color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, 3.4, 0, 6.29); ctx.fill();
+  const J = k => pose[k];
+  const hip = J('hip'), chest = J('chest'), head = J('head');
+  /* sombra já desenhada fora; saco nas costas do Noel / saco roubado do Verde */
+  if (f.type !== 'krampus') {
+    const sx = chest[0] - 30, sy = chest[1] + 6;
+    pxCircle(sx, sy + 22, 24, flash ? '#fff' : (f.type === 'santa' ? '#7a4a21' : '#6e452a'));
+    pxCircle(sx - 6, sy + 14, 16, flash ? '#fff' : (f.type === 'santa' ? '#96602e' : '#855631'));
+    pxRect(sx - 4, sy - 12, 12, 12, flash ? '#fff' : '#5a3a1a');
+    pxRect(sx - 14, sy + 2, 10, 10, flash ? '#fff' : '#ffd166'); // presente espiando
+    pxRect(sx + 4, sy - 2, 9, 9, flash ? '#fff' : '#5dc9ff');
+  } else { // correntes do Krampus
+    for (let i = 0; i < 7; i++) pxRect(chest[0] - 26 + i * 4, chest[1] + 10 + Math.sin(i * 1.4) * 5, 6, 6, flash ? '#fff' : '#9aa3ad');
+    pxCircle(chest[0] - 30, chest[1] + 34, 8, flash ? '#fff' : '#ffd166'); // sino
   }
-  ctx.globalAlpha = 1;
-  // neve na frente
-  ctx.fillStyle = '#ffffff';
-  for (const f of snow) { ctx.globalAlpha = .55 + f.r * .14; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 6.29); ctx.fill(); }
-  ctx.globalAlpha = 1;
-  // mensagem rápida
-  if (flashT > 0 && state === 'playing') {
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, flashT);
-    ctx.font = '900 30px "Segoe UI",sans-serif'; ctx.textAlign = 'center';
-    ctx.shadowColor = 'rgba(0,0,0,.75)'; ctx.shadowBlur = 12;
-    ctx.fillStyle = '#ffd782';
-    ctx.fillText(flashMsg, W / 2, 92);
-    ctx.restore();
+  /* perna de trás, braço de trás */
+  limb(hip, J('knB'), 17, C('pants'), '#160d08'); limb(J('knB'), J('ftB'), 14, C('pants'), '#160d08');
+  pxRect(J('ftB')[0] - 6, J('ftB')[1] - 9, 26, 10, C('boot'));
+  limb(J('shB'), J('elB'), 15, C('suitD'), '#160d08'); limb(J('elB'), J('haB'), 13, C('suitD'), '#160d08');
+  pxCircle(J('haB')[0], J('haB')[1], 10, C('glove'));
+  /* tronco: barriga pixelada em camadas */
+  limb(hip, chest, 40, C('suit'), '#160d08');
+  pxCircle((hip[0] + chest[0]) / 2 + 4, (hip[1] + chest[1]) / 2 + 8, 24, C('suit'));
+  pxRect(hip[0] - 20, hip[1] - 14, 42, 11, C('belt'));                    // cinto
+  pxRect(hip[0] + 2, hip[1] - 13, 13, 9, C('buckle'));                   // fivela
+  pxRect(chest[0] - 4, chest[1] - 8, 10, 42, C('trim'));                 // faixa central
+  if (f.type === 'verde') for (let i = 0; i < 8; i++)                   // pelos espetados
+    pxRect(hip[0] - 22 + (i % 4) * 12, hip[1] - 34 + (i / 4 | 0) * 22, 5, 12, C('trim'));
+  /* perna da frente, braço da frente */
+  limb(hip, J('knF'), 18, C('pants'), '#160d08'); limb(J('knF'), J('ftF'), 15, C('pants'), '#160d08');
+  pxRect(J('ftF')[0] - 6, J('ftF')[1] - 9, 27, 10, C('boot'));
+  pxRect(J('ftF')[0] - 6, J('ftF')[1] - 13, 27, 5, C('trim'));
+  limb(J('shF'), J('elF'), 16, C('suit'), '#160d08'); limb(J('elF'), J('haF'), 14, C('suit'), '#160d08');
+  pxCircle(J('haF')[0], J('haF')[1], 11, C('glove'));
+  /* cabeça */
+  pxCircle(head[0], head[1], 19, '#160d08');
+  pxCircle(head[0], head[1], 16, C('skin'));
+  if (f.type === 'santa') {
+    /* barba branca grande */
+    pxCircle(head[0] + 8, head[1] + 14, 15, C('hair'));
+    pxCircle(head[0] + 2, head[1] + 24, 13, C('hair'));
+    pxCircle(head[0] + 12, head[1] + 26, 10, C('hair'));
+    pxRect(head[0] + 12, head[1] + 6, 9, 6, flash ? '#fff' : '#e88a7a'); // nariz
+    pxRect(head[0] + 6, head[1] - 6, 6, 6, '#160d08');                   // olho
+    pxRect(head[0] + 4, head[1] - 12, 12, 5, C('hair'));                 // sobrancelha
+    /* gorro caído */
+    pxRect(head[0] - 18, head[1] - 24, 38, 11, C('trim'));
+    pxRect(head[0] - 14, head[1] - 38, 30, 16, C('suit'));
+    pxRect(head[0] - 26, head[1] - 44, 20, 13, C('suit'));
+    pxCircle(head[0] - 30, head[1] - 34, 8, C('trim'));                   // pompom
+  } else if (f.type === 'verde') {
+    /* focinho, sorriso malvado, gorro roubado torto */
+    pxCircle(head[0] + 12, head[1] + 8, 10, C('skin'));
+    pxRect(head[0] + 16, head[1] + 2, 8, 5, flash ? '#fff' : '#3c7d24'); // nariz
+    for (let i = 0; i < 4; i++) pxRect(head[0] + 4 + i * 6, head[1] + 13 + (i % 2) * 3, 5, 7, '#ffffff'); // dentes
+    pxRect(head[0] + 4, head[1] - 8, 7, 7, flash ? '#fff' : '#ffe14d');  // olho amarelo
+    pxRect(head[0] + 7, head[1] - 5, 3, 3, '#160d08');
+    pxRect(head[0] + 1, head[1] - 15, 15, 5, C('suitD'));                // sobrancelha má
+    pxRect(head[0] - 20, head[1] - 6, 10, 22, C('suit'));                 // orelha pontuda
+    pxRect(head[0] - 16, head[1] - 26, 34, 10, flash ? '#fff' : '#ffffff');
+    pxRect(head[0] - 8, head[1] - 42, 24, 18, flash ? '#fff' : '#d92b3a');
+    pxRect(head[0] + 12, head[1] - 50, 16, 12, flash ? '#fff' : '#d92b3a');
+    pxCircle(head[0] + 30, head[1] - 40, 7, flash ? '#fff' : '#ffffff');
+    for (let i = 0; i < 6; i++) pxRect(head[0] - 18 + i * 6, head[1] + 12 + (i % 3) * 5, 5, 11, C('hair')); // pelos do queixo
+  } else { /* krampus */
+    pxRect(head[0] + 10, head[1] + 4, 12, 8, C('skin'));                  // focinho
+    pxRect(head[0] + 14, head[1] + 12, 7, 14, flash ? '#fff' : '#d92b3a'); // língua
+    pxRect(head[0] + 5, head[1] - 8, 7, 7, flash ? '#fff' : '#ff2b2b');  // olho vermelho
+    for (let i = 0; i < 3; i++) pxRect(head[0] + 6 + i * 6, head[1] + 11, 4, 8, '#ffffff'); // presas
+    /* chifres curvos */
+    limb([head[0] - 8, head[1] - 14], [head[0] - 26, head[1] - 34], 9, flash ? '#fff' : '#e8dcc4', '#160d08');
+    limb([head[0] - 26, head[1] - 34], [head[0] - 12, head[1] - 48], 7, flash ? '#fff' : '#e8dcc4', '#160d08');
+    limb([head[0] + 8, head[1] - 16], [head[0] + 2, head[1] - 40], 8, flash ? '#fff' : '#d8c8a8', '#160d08');
+    for (let i = 0; i < 7; i++) pxRect(head[0] - 16 + i * 5, head[1] + 14 + (i % 3) * 5, 5, 12, C('hair')); // barba escura
   }
-  // vinheta de perigo quando o vilão está perto
-  if (state === 'playing') {
-    const d = Math.hypot(santa.x - villain.x, santa.y - villain.y);
-    if (d < 190) {
-      const a = (1 - d / 190) * .4 * (.75 + .25 * Math.sin(elapsed * 10));
-      const vg = ctx.createRadialGradient(W / 2, H / 2, H * .34, W / 2, H / 2, H * .85);
-      vg.addColorStop(0, 'rgba(200,0,30,0)'); vg.addColorStop(1, `rgba(200,0,30,${a})`);
-      ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
-    }
+  /* guarda de defesa */
+  if (f.blocking && f.state !== 'hurt') {
+    ctx.globalAlpha = .55; pxCircle(34, -104, 34, '#5dc9ff'); ctx.globalAlpha = .9;
+    pxCircle(40, -104, 26, '#bfe9ff'); ctx.globalAlpha = 1;
   }
   ctx.restore();
 }
 
-
-/* ============================================================
-   ⚔️ MODO LUTA — estilo Marvel vs Capcom
-   A/S = soco fraco/forte · Z/X = chute fraco/forte
-   A+S+Z+X juntos (barra cheia) = ESPECIAL
-   ←/→ mover · ↑/W pular · segurar p/ trás ou SHIFT = defender
-   ============================================================ */
-const ARENA_FLOOR = H - 58;
+/* ---------------- ataques ----------------
+   frames: quadros-chave da animação; hit: [início,fim] normalizados;
+   box: alcance a partir do centro; cancel: pode cancelar em combo ao acertar */
 const ATTACKS = {
-  a: { name: 'soco',  dmg: 5,  range: 86,  startup: .07, active: .11, recover: .17, kb: 150, meter: 9 },
-  s: { name: 'soco+', dmg: 9,  range: 92,  startup: .13, active: .13, recover: .27, kb: 260, meter: 13 },
-  z: { name: 'chute', dmg: 6,  range: 100, startup: .09, active: .12, recover: .2,  kb: 190, meter: 10 },
-  x: { name: 'chute+',dmg: 11, range: 108, startup: .16, active: .14, recover: .32, kb: 340, meter: 15 }
+  jab:      { dur: .30, dmg: 4,  hit: [.34, .55], box: [34, -148, 58, 34], push: 90,  stun: .24, cancel: true,
+              frames: [[0,'idle0'],[.3,'jabWind'],[.45,'jabHit'],[.62,'jabHit'],[.8,'jabRec'],[1,'idle0']] },
+  strong:   { dur: .46, dmg: 8,  hit: [.42, .62], box: [36, -156, 66, 38], push: 210, stun: .38, launch: 130,
+              frames: [[0,'idle0'],[.34,'strWind'],[.52,'strHit'],[.68,'strHit'],[.85,'strRec'],[1,'idle0']] },
+  lkick:    { dur: .36, dmg: 5,  hit: [.4, .6], box: [36, -96, 60, 36], push: 130, stun: .3, cancel: true,
+              frames: [[0,'idle0'],[.34,'lkWind'],[.5,'lkHit'],[.66,'lkHit'],[.84,'lkRec'],[1,'idle0']] },
+  hkick:    { dur: .54, dmg: 10, hit: [.46, .66], box: [38, -128, 68, 44], push: 280, stun: .46, launch: 260,
+              frames: [[0,'idle0'],[.38,'hkWind'],[.56,'hkHit'],[.72,'hkHit'],[.88,'hkRec'],[1,'idle0']] },
+  crPunch:  { dur: .32, dmg: 4,  hit: [.36, .56], box: [34, -116, 56, 32], push: 90, stun: .24, cancel: true, crouch: true,
+              frames: [[0,'crouch'],[.3,'crPunchWind'],[.46,'crPunchHit'],[.64,'crPunchHit'],[.82,'crPunchWind'],[1,'crouch']] },
+  crKick:   { dur: .42, dmg: 6,  hit: [.42, .62], box: [38, -44, 64, 30], push: 170, stun: .36, knockdown: true, crouch: true,
+              frames: [[0,'crouch'],[.36,'crKickWind'],[.52,'crKickHit'],[.7,'crKickHit'],[.88,'crKickWind'],[1,'crouch']] },
+  airPunch: { dur: .34, dmg: 5,  hit: [.3, .75], box: [34, -146, 58, 36], push: 120, stun: .3, air: true,
+              frames: [[0,'jumpTop'],[.3,'airPunch'],[.7,'airPunch'],[1,'jumpFall']] },
+  airKick:  { dur: .4,  dmg: 7,  hit: [.3, .78], box: [36, -118, 64, 40], push: 200, stun: .38, launch: 120, air: true,
+              frames: [[0,'jumpTop'],[.3,'airKick'],[.75,'airKick'],[1,'jumpFall']] },
+  proj:     { dur: .52, dmg: 7,  hit: null, spawnAt: .48, push: 160, stun: .34,
+              frames: [[0,'idle0'],[.36,'projCharge'],[.52,'projThrow'],[.7,'projThrow'],[.88,'projRec'],[1,'idle0']] },
+  spin:     { dur: .95, dmg: 4,  hit: [.12, .92], box: [-6, -150, 104, 130], push: 150, stun: .3, multi: 3, move: 300, launch: 200,
+              frames: [[0,'idle0'],[.14,'lkHit'],[.5,'lkHit'],[.86,'hkRec'],[1,'idle0']] }
 };
-let fight = null; // estado da luta
-const vkeys = {}; // botões de toque
+const SPECIAL_DMG = 24;
 
 function makeFighter(type, x, face, isPlayer) {
-  return {
-    type, x, y: ARENA_FLOOR, vx: 0, vy: 0, face, isPlayer,
-    hp: 100, meter: 0, wins: 0,
-    state: 'idle', stateT: 0, attack: null, attackKey: null, hitDone: false,
-    blocking: false, crouching: false, walkPh: 0, flash: 0, aiT: 0, aiPlan: 'approach', combo: 0, comboT: 0
-  };
+  return { type, x, y: FLOOR, vx: 0, vy: 0, face, isPlayer, hp: 100, meter: 0,
+    state: 'idle', t: 0, animT: Math.random() * 9, attack: null, atkT: 0, hasHit: false, hitCount: 0,
+    stun: 0, blocking: false, crouching: false, grounded: true, flashT: 0, wins: 0,
+    buffer: null, bufferT: 0, aiT: 0, aiPlan: null, combo: 0, comboT: 0, spinning: false, spinAngle: 0,
+    downT: 0, walkDir: 0, landT: 0, specT: 0 };
 }
-function fighterName(f) {
-  return f.type === 'santa' ? 'PAPAI NOEL' : (f.type === 'krampus' ? 'KRAMPUS' : 'O VERDE NATALINO');
-}
+let fight = null;
 function startFight() {
-  currentMode = 'fight';
+  fight = { p: makeFighter('santa', 240, 1, true), e: makeFighter(villainType, W - 240, -1, false),
+    phase: 'intro', phaseT: 0, round: 1, timer: 99, projectiles: [], announce: '', announceT: 0,
+    winner: null, camX: 0, specFx: null };
   state = 'fight';
-  particles = []; shake = 0;
-  houses.forEach(h => { h.lit = false; h.done = false; }); // arena sem setas de chaminé
-  fight = {
-    p: makeFighter('santa', 250, 1, true),
-    e: makeFighter(villainType, W - 250, -1, false),
-    round: 1, phase: 'intro', phaseT: 0, timer: 99,
-    announce: 'ROUND 1', sub: '', hitstop: 0, special: null, winner: null
-  };
-  menu.classList.add('hidden'); gameover.classList.add('hidden');
-  hud.classList.add('hidden'); throwBtn.classList.add('hidden');
-  $('fightControls').classList.remove('hidden');
-  sfx.bell();
+  menuEl.classList.add('hidden'); overEl.classList.add('hidden'); fcEl.classList.remove('hidden');
+  resetRound(true);
 }
-function resetRound() {
-  const fp = fight.p, fe = fight.e;
-  const pw = fp.wins, ew = fe.wins, pm = fp.meter, em = fe.meter;
-  fight.p = makeFighter('santa', 250, 1, true);
-  fight.e = makeFighter(villainType, W - 250, -1, false);
-  fight.p.wins = pw; fight.e.wins = ew;
-  fight.p.meter = Math.min(60, pm); fight.e.meter = Math.min(60, em);
-  fight.timer = 99; fight.phase = 'intro'; fight.phaseT = 0;
-  fight.announce = 'ROUND ' + fight.round; fight.special = null; fight.winner = null;
-}
-function endFightMatch() {
-  state = 'over';
-  $('fightControls').classList.add('hidden');
-  const pWon = fight.p.wins >= 2;
-  $('goTitle').textContent = pWon ? '🎅🏆 PAPAI NOEL VENCEU!' : (villainType === 'krampus' ? '👹 KRAMPUS VENCEU!' : '💚 O VERDE VENCEU!');
-  $('goText').textContent = pWon
-    ? 'O Natal está salvo na porrada! 🎄 Placar de rounds: ' + fight.p.wins + ' x ' + fight.e.wins
-    : 'Ele roubou o Natal dessa vez... revanche? Placar de rounds: ' + fight.p.wins + ' x ' + fight.e.wins;
-  $('finalLabel').textContent = '⚔️ Rounds:';
-  $('finalScore').textContent = fight.p.wins + ' x ' + fight.e.wins;
-  $('finalRecordLabel').textContent = pWon ? '🎁 O trenó pode decolar em paz!' : '🎁 Treine os combos: A S Z X!';
-  $('finalRecord').textContent = '';
-  gameover.classList.remove('hidden');
-  if (pWon) sfx.level(); else sfx.over();
-}
-
-/* ---------- entrada da luta ---------- */
-let pendingAtk = null, pendingT = 0; // buffer p/ detectar os 4 juntos
-function fightKeyDown(k, repeat) {
-  if (repeat || !fight || fight.phase !== 'fight') return;
-  if (k === 'arrowup' || k === 'w') fight.jumpBuffer = .16;
-  if (['a', 's', 'z', 'x'].includes(k)) {
-    // os 4 juntos? (os outros 3 já segurados)
-    const others = ['a', 's', 'z', 'x'].filter(o => o !== k);
-    if (others.every(o => keys[o])) { pendingAtk = null; trySpecial(fight.p); return; }
-    pendingAtk = k; pendingT = .09; // espera um tiquinho: pode ser o combo de 4
+function resetRound(first) {
+  const f = fight;
+  f.p.x = 240; f.e.x = W - 240;
+  for (const g of [f.p, f.e]) {
+    g.y = FLOOR; g.vx = 0; g.vy = 0; g.hp = 100; g.state = 'idle'; g.attack = null;
+    g.stun = 0; g.grounded = true; g.combo = 0; g.spinning = false; g.downT = 0;
+    if (first) { g.meter = 0; g.wins = 0; }
   }
+  f.p.face = 1; f.e.face = -1;
+  f.timer = 99; f.projectiles = []; f.specFx = null;
+  f.phase = 'intro'; f.phaseT = 0; f.announce = 'ROUND ' + f.round; f.announceT = 1.5;
 }
-function pressAttack(k) {
-  if (!fight || fight.phase !== 'fight') return;
-  const others = ['a', 's', 'z', 'x'].filter(o => o !== k);
-  if (others.every(o => vkeys[o])) { trySpecial(fight.p); return; }
-  doAttack(fight.p, k);
+function endMatch() {
+  const f = fight, pWon = f.p.wins >= 2;
+  state = 'over'; fcEl.classList.add('hidden');
+  $('goTitle').textContent = pWon ? '🏆 PAPAI NOEL VENCE!' : (f.e.type === 'verde' ? '💚 O VERDE VENCEU...' : '👹 KRAMPUS VENCEU...');
+  $('goText').textContent = pWon ? 'O Natal está salvo! 🎄' : 'O Natal foi roubado... tenta a revanche!';
+  $('finalScore').textContent = f.p.wins + ' × ' + f.e.wins;
+  overEl.classList.remove('hidden');
 }
-document.querySelectorAll('#fightControls button').forEach(btn => {
-  const fc = btn.dataset.fc;
-  const on = e => {
-    e.preventDefault();
-    vkeys[fc] = true;
-    if (fc === 'jump' && fight) fight.jumpBuffer = .16;
-    if (['a', 's', 'z', 'x'].includes(fc)) pressAttack(fc);
-    if (fc === 'special') trySpecial(fight && fight.p);
-  };
-  const off = e => { e.preventDefault(); vkeys[fc] = false; };
-  btn.addEventListener('pointerdown', on);
-  btn.addEventListener('pointerup', off);
-  btn.addEventListener('pointerleave', off);
-  btn.addEventListener('pointercancel', off);
-});
 
-/* ---------- golpes ---------- */
-function doAttack(f, key) {
-  if (!f || f.state === 'attack' || f.state === 'hit' || f.state === 'ko' || f.state === 'special') return false;
-  if (fight.phase !== 'fight') return false;
-  f.state = 'attack'; f.stateT = 0; f.attack = ATTACKS[key]; f.attackKey = key; f.hitDone = false;
-  f.atkCrouch = !!f.crouching; f.atkAir = f.y < ARENA_FLOOR - 4;
-  beep(key === 'a' || key === 'z' ? 300 : 210, .09, 'triangle', .05, 90);
-  return true;
+/* ---------------- entrada ---------------- */
+const keys = {}, vkeys = {};
+let inputHist = [];   // histórico p/ comando ↓→
+function noteDir(dir) { inputHist.push({ dir, t: elapsed }); inputHist = inputHist.filter(h => elapsed - h.t < .45); }
+function quarterCircle(face) {
+  const fwd = face > 0 ? 'right' : 'left';
+  let seenDown = false;
+  for (const h of inputHist) { if (h.dir === 'down') seenDown = true; else if (seenDown && h.dir === fwd) return true; }
+  return false;
+}
+function pressAttack(key) {
+  if (state !== 'fight' || !fight || fight.phase !== 'fight') return;
+  const p = fight.p;
+  if ((key === 'a' || key === 'z') && quarterCircle(p.face)) {
+    inputHist = [];
+    queueAttack(p, key === 'a' ? 'proj' : 'spin'); return;
+  }
+  if (key === 'proj' || key === 'spin') { queueAttack(p, key); return; }
+  const map = !p.grounded ? { a: 'airPunch', s: 'airPunch', z: 'airKick', x: 'airKick' }
+    : p.crouching ? { a: 'crPunch', s: 'crPunch', z: 'crKick', x: 'crKick' }
+    : { a: 'jab', s: 'strong', z: 'lkick', x: 'hkick' };
+  if (map[key]) queueAttack(p, map[key]);
+}
+function queueAttack(f, name) {
+  /* combo: se está no meio de um golpe cancelável que acertou, guarda no buffer */
+  if (f.state === 'attack' && f.attack && ATTACKS[f.attack].cancel && f.hasHit) {
+    f.buffer = name; f.bufferT = .45; return;
+  }
+  if (f.state === 'idle' || f.state === 'walk' || f.state === 'crouch' || (!f.grounded && f.state !== 'attack'))
+    doAttack(f, name);
+  else { f.buffer = name; f.bufferT = .3; }
+}
+function doAttack(f, name) {
+  const atk = ATTACKS[name];
+  if (!atk) return;
+  if (name === 'proj' && fight.projectiles.some(pr => pr.owner === f)) return; // 1 projétil por vez
+  f.state = 'attack'; f.attack = name; f.atkT = 0; f.hasHit = false; f.hitCount = 0;
+  f.spinning = name === 'spin'; f.spinAngle = 0;
+  if (name === 'spin') sfx.spin(); else if (name !== 'proj') sfx.swing();
+  if (!f.grounded && atk.air) f.vy = Math.min(f.vy, 60); // flutua um pouco no golpe aéreo
 }
 function trySpecial(f) {
-  if (!f || !fight || fight.phase !== 'fight' || fight.special) return false;
-  if (f.meter < 100) {
-    if (f.isPlayer) { fight.sub = '★ Barra de especial não está cheia!'; fight.subT = 1.1; beep(160, .15, 'square', .06); }
-    return false;
-  }
-  if (f.state === 'hit' || f.state === 'ko' || f.state === 'attack') return false;
-  f.meter = 0;
-  f.state = 'special'; f.stateT = 0;
-  const foe = f.isPlayer ? fight.e : fight.p;
-  fight.special = { who: f, foe, t: 0, dur: 1.7, applied: false, blocked: foe.blocking && foe.y >= ARENA_FLOOR - 2 };
-  fight.announce = f.type === 'santa' ? '🎅 ESPECIAL: TRENÓ DE GUERRA!' :
-    (f.type === 'krampus' ? '👹 ESPECIAL: CORRENTES DO INFERNO!' : '💚 ESPECIAL: ROUBO DE NATAL!');
-  shake = Math.max(shake, 7);
-  sfx.scare(); setTimeout(() => sfx.bell(), 350);
+  if (state !== 'fight' || fight.phase !== 'fight' || f.meter < 100) return false;
+  if (f.state === 'hurt' || f.state === 'down' || f.state === 'ko') return false;
+  f.meter = 0; f.state = 'special'; f.specT = 0; f.attack = null; f.spinning = false;
+  fight.specFx = { owner: f, t: 0, hitDone: false, x: f.x - f.face * 260 };
+  flashA = .55; shake = Math.max(shake, 7); sfx.special(); sfx.bell();
   return true;
 }
-function applyHit(att, def, atk) {
-  const blocked = def.blocking && def.y >= ARENA_FLOOR - 2 && def.state !== 'attack';
-  att.meter = Math.min(100, att.meter + atk.meter);
-  def.meter = Math.min(100, def.meter + 7);
-  if (blocked) {
-    def.hp = Math.max(1, def.hp - 1);
-    def.vx = att.face * atk.kb * .55;
-    def.state = 'block'; def.stateT = 0;
-    burst(def.x + att.face * -26, def.y - 92, '#9be7ff', 10);
-    beep(880, .08, 'square', .06, 620);
-    return;
-  }
-  def.hp = Math.max(0, def.hp - atk.dmg);
-  def.vx = att.face * atk.kb;
-  def.state = def.hp <= 0 ? 'ko' : 'hit'; def.stateT = 0; def.flash = .16;
-  if (def.hp <= 0) def.vy = -260;
-  att.combo++; att.comboT = 1.4; att.vx = -att.face * 60;
-  burst(def.x, def.y - 96, '#ffffff', atk.dmg >= 9 ? 20 : 12);
-  burst(def.x, def.y - 96, '#ffd782', 8);
-  beep(atk.dmg >= 9 ? 130 : 180, .14, 'sawtooth', .13, 55);
-  if (atk.dmg >= 9) { shake = Math.max(shake, 6); fight.hitstop = .05; }
+let atkHeld = {};
+function checkSpecialCombo() {
+  if (atkHeld.a && atkHeld.s && atkHeld.z && atkHeld.x) trySpecial(fight.p);
 }
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+  if (k === 'arrowdown' && !keys[k]) noteDir('down');
+  if (k === 'arrowright' && !keys[k]) noteDir('right');
+  if (k === 'arrowleft' && !keys[k]) noteDir('left');
+  keys[k] = true;
+  if (e.repeat) return;
+  if (['a','s','z','x'].includes(k)) { atkHeld[k] = true; checkSpecialCombo(); pressAttack(k); }
+  if (k === 'f') pressAttack('proj');
+  if (k === 'g') pressAttack('spin');
+  if (k === 'enter') { if (state === 'menu') startFight(); else if (state === 'over') startFight(); }
+});
+window.addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (atkHeld[k] !== undefined) atkHeld[k] = false; });
 
-/* ---------- IA do vilão ---------- */
-function aiControl(e, p, dt) {
-  const diff = 1 + fight.p.wins * .45; // fica mais difícil a cada round do jogador
-  e.aiT -= dt;
-  const dist = Math.abs(p.x - e.x);
-  const dirTo = Math.sign(p.x - e.x) || 1;
-  let move = 0, jump = false;
-  e.blocking = false;
-  // defende quando o jogador ataca de perto
-  if (p.state === 'attack' && dist < 150 && Math.random() < .028 * diff) e.aiPlan = 'block';
-  if (e.aiT <= 0) {
-    e.aiT = (.32 + Math.random() * .4) / diff;
-    const r = Math.random();
-    if (e.meter >= 100 && dist < 460 && r < .8) { trySpecial(e); e.aiPlan = 'approach'; }
-    else if (dist > 130) e.aiPlan = r < .82 ? 'approach' : (r < .92 ? 'jumpin' : 'wait');
-    else if (dist > 78) e.aiPlan = r < .55 ? 'approach' : (r < .9 ? 'attack' : 'retreat');
-    else e.aiPlan = r < .72 ? 'attack' : (r < .86 ? 'block' : 'retreat');
-  }
-  if (e.aiPlan === 'approach') move = dirTo;
-  else if (e.aiPlan === 'retreat') move = -dirTo;
-  else if (e.aiPlan === 'jumpin') { move = dirTo; jump = e.y >= ARENA_FLOOR - 2 && Math.random() < .5; }
-  else if (e.aiPlan === 'block') e.blocking = e.y >= ARENA_FLOOR - 2;
-  else if (e.aiPlan === 'attack') {
-    if (dist > 104) move = dirTo;
-    else if (e.state !== 'attack' && e.state !== 'hit') {
-      const opts = dist > 88 ? ['z', 'x', 's'] : ['a', 'a', 's', 'z', 'x'];
-      doAttack(e, opts[(Math.random() * opts.length) | 0]);
-      e.aiPlan = 'wait'; e.aiT = (.24 + Math.random() * .3) / diff;
-    }
-  }
-  return { move, jump, crouch: e.aiPlan === 'block' && Math.random() < .5, speed: (villainType === 'krampus' ? 238 : 218) * Math.min(1.5, diff) };
-}
-
-/* ---------- atualização da luta ---------- */
-function updateFighter(f, foe, ctrl, dt) {
-  f.stateT += dt;
-  f.flash = Math.max(0, f.flash - dt);
-  if (f.comboT > 0) { f.comboT -= dt; if (f.comboT <= 0) f.combo = 0; }
-  const grounded = f.y >= ARENA_FLOOR - 2;
-  if (f.state === 'ko') {
-    f.vy += 1500 * dt; f.x += f.vx * dt; f.y = Math.min(ARENA_FLOOR, f.y + f.vy * dt);
-    f.vx *= Math.pow(.02, dt);
-    return;
-  }
-  if (f.state === 'special') { f.vx = 0; return; }
-  if (f.state === 'attack') {
-    const atk = f.attack, t = f.stateT;
-    if (!f.hitDone && t >= atk.startup && t <= atk.startup + atk.active) {
-      // hitbox do golpe x hurtbox do oponente (retângulos, estilo SF)
-      const hb = attackBox(f);
-      const hurt = hurtBox(foe);
-      if (hb && foe.state !== 'ko' &&
-          hb.x < hurt.x + hurt.w && hb.x + hb.w > hurt.x &&
-          hb.y < hurt.y + hurt.h && hb.y + hb.h > hurt.y) {
-        f.hitDone = true;
-        applyHit(f, foe, atk);
-      }
-    }
-    if (t >= atk.startup + atk.active + atk.recover) { f.state = 'idle'; f.stateT = 0; f.attack = null; }
-    if (grounded) f.vx *= Math.pow(.001, dt); // no ar mantém o embalo (ataque aéreo)
-  } else if (f.state === 'hit' || f.state === 'block') {
-    if (f.stateT > (f.state === 'hit' ? .3 : .22)) { f.state = 'idle'; f.stateT = 0; }
-    f.vx *= Math.pow(.01, dt);
-  } else {
-    // livre: andar / pular / defender / agachar
-    f.blocking = !!ctrl.block && grounded;
-    f.crouching = !!ctrl.crouch && grounded && !f.blocking;
-    if (f.blocking) { f.state = 'block'; f.vx *= Math.pow(.001, dt); }
-    else if (f.crouching) { f.state = 'crouch'; f.vx *= Math.pow(.001, dt); }
-    else {
-      if (f.state === 'block' || f.state === 'crouch') f.state = 'idle';
-      const sp = ctrl.speed || 262;
-      if (grounded) f.vx = ctrl.move * sp;
-      else f.vx += ctrl.move * 900 * dt; // controle aéreo leve
-      if (ctrl.move !== 0 && grounded) { f.state = 'walk'; f.walkPh += dt * 11; }
-      else if (grounded) f.state = 'idle';
-      if (ctrl.jump && grounded) { f.vy = -760; f.state = 'jump'; beep(420, .12, 'triangle', .05, 760); }
-    }
-  }
-  if (!grounded || f.vy < 0) {
-    f.vy += 1900 * dt;
-    if (f.state !== 'attack' && f.state !== 'hit') f.state = 'jump';
-  }
-  f.x += f.vx * dt; f.y += f.vy * dt;
-  if (f.y >= ARENA_FLOOR) { const wasAir = f.y > ARENA_FLOOR; f.y = ARENA_FLOOR; f.vy = 0; if (f.state === 'jump' || (wasAir && f.state === 'attack' && f.atkAir)) { f.state = 'idle'; f.attack = null; } }
-  f.x = Math.max(52, Math.min(W - 52, f.x));
-  if (f.state !== 'ko') f.face = foe.x >= f.x ? 1 : -1;
-}
-function updateFight(dt) {
-  elapsed += dt;
-  for (const fl of snow) {
-    fl.y += fl.s * 55 * dt; fl.x += Math.sin(elapsed * 1.4 + fl.ph) * 22 * dt;
-    if (fl.y > H + 4) { fl.y = -4; fl.x = Math.random() * W; }
-  }
-  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.life -= dt; }
-  particles = particles.filter(p => p.life > 0);
-  shake = Math.max(0, shake - dt * 26);
-  if (fight.subT > 0) fight.subT -= dt;
-  const p = fight.p, e = fight.e;
-
-  if (fight.hitstop > 0) { fight.hitstop -= dt; return; }
-
-  if (fight.phase === 'intro') {
-    fight.phaseT += dt;
-    if (fight.phaseT > 1.15 && fight.announce.startsWith('ROUND')) { fight.announce = 'FIGHT! ⚔️'; sfx.bell(); }
-    if (fight.phaseT > 1.75) { fight.phase = 'fight'; fight.phaseT = 0; fight.announce = ''; }
-    p.walkPh += dt * 4; e.walkPh += dt * 4;
-    return;
-  }
-  if (fight.phase === 'ko') {
-    fight.phaseT += dt;
-    updateFighter(p, e, { move: 0 }, dt);
-    updateFighter(e, p, { move: 0 }, dt);
-    if (fight.phaseT > 2.4) {
-      if (p.wins >= 2 || e.wins >= 2) endFightMatch();
-      else { fight.round++; resetRound(); }
-    }
-    return;
-  }
-
-  // fase de luta
-  fight.timer -= dt;
-  if (pendingAtk) {
-    pendingT -= dt;
-    if (['a', 's', 'z', 'x'].every(o => keys[o])) { pendingAtk = null; trySpecial(p); }
-    else if (pendingT <= 0) { doAttack(p, pendingAtk); pendingAtk = null; }
-  }
-
-  // especial cinematográfico
-  if (fight.special) {
-    const sp = fight.special;
-    sp.t += dt;
-    sp.who.stateT += dt;
-    if (!sp.applied && sp.t >= sp.dur * .62) {
-      sp.applied = true;
-      const dmg = sp.blocked ? 6 : 26;
-      sp.foe.hp = Math.max(0, sp.foe.hp - dmg);
-      sp.foe.meter = Math.min(100, sp.foe.meter + 18);
-      sp.foe.flash = .3; sp.foe.vx = sp.who.face * (sp.blocked ? 240 : 520);
-      sp.foe.state = sp.foe.hp <= 0 ? 'ko' : 'hit'; sp.foe.stateT = 0;
-      if (sp.foe.hp <= 0) sp.foe.vy = -320;
-      shake = 13; fight.hitstop = .07;
-      burst(sp.foe.x, sp.foe.y - 90, '#ffd166', 34);
-      burst(sp.foe.x, sp.foe.y - 90, '#ffffff', 22);
-      beep(98, .6, 'sawtooth', .16, 40);
-    }
-    if (sp.t >= sp.dur) {
-      sp.who.state = 'idle'; sp.who.stateT = 0;
-      fight.special = null; fight.announce = '';
-      checkRoundEnd();
-    }
-    // durante o especial o outro só sofre o impacto
-    updateFighter(sp.foe, sp.who, { move: 0 }, dt);
-    return;
-  }
-
-  const left = keys['arrowleft'] || vkeys.left;
-  const right = keys['arrowright'] || vkeys.right;
-  const awayFromFoe = (e.x > p.x && left) || (e.x < p.x && right);
-  if (fight.jumpBuffer > 0) fight.jumpBuffer -= dt;
-  const pCtrl = {
-    move: (right ? 1 : 0) - (left ? 1 : 0),
-    jump: !!(keys['arrowup'] || keys['w'] || vkeys.jump || fight.jumpBuffer > 0),
-    // defender: SHIFT/botão, ou segurar p/ trás quando o vilão está atacando
-    block: !!(keys['shift'] || vkeys.block || (awayFromFoe && e.state === 'attack')),
-    crouch: !!keys['arrowdown'],
-    speed: 268
+/* botões de toque */
+fcEl.querySelectorAll('button').forEach(btn => {
+  const k = btn.dataset.fc;
+  const down = e => {
+    e.preventDefault();
+    if (k === 'down') noteDir('down');
+    if (k === 'right') noteDir('right');
+    if (k === 'left') noteDir('left');
+    vkeys[k] = true;
+    if (['a','s','z','x','proj','spin'].includes(k)) pressAttack(k);
+    if (k === 'special') trySpecial(fight.p);
   };
-  if (p.y < ARENA_FLOOR - 4) fight.jumpBuffer = 0;
-  const eCtrl = aiControl(e, p, dt);
-  updateFighter(p, e, pCtrl, dt);
-  updateFighter(e, p, eCtrl, dt);
-  // corpos não se atravessam
-  const minGap = 88;
-  if (Math.abs(p.x - e.x) < minGap && Math.abs(p.y - e.y) < 90) {
-    const push = (minGap - Math.abs(p.x - e.x)) / 2 * (p.x < e.x ? -1 : 1);
-    p.x = Math.max(52, Math.min(W - 52, p.x + push));
-    e.x = Math.max(52, Math.min(W - 52, e.x - push));
-  }
-  $('specialBtn').classList.toggle('hidden', p.meter < 100);
-  checkRoundEnd();
-}
-function checkRoundEnd() {
-  if (!fight || fight.phase !== 'fight') return;
-  const p = fight.p, e = fight.e;
-  let winner = null, reason = '';
-  if (e.hp <= 0) { winner = p; reason = 'K.O.! 💥'; }
-  else if (p.hp <= 0) { winner = e; reason = 'K.O.! 💥'; }
-  else if (fight.timer <= 0) { winner = p.hp >= e.hp ? p : e; reason = 'TEMPO! ⏰'; }
-  if (!winner) return;
-  winner.wins++;
-  fight.winner = winner;
-  fight.phase = 'ko'; fight.phaseT = 0;
-  fight.announce = reason;
-  fight.sub = fighterName(winner) + ' leva o round ' + fight.round + '!';
-  fight.subT = 2.4;
-  const loser = winner === p ? e : p;
-  if (loser.hp > 0) { loser.state = 'ko'; loser.stateT = 0; }
-  shake = Math.max(shake, 8);
-  sfx.scare(); setTimeout(() => sfx.bell(), 300);
-}
+  const up = e => { e.preventDefault(); vkeys[k] = false; };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up); btn.addEventListener('pointerleave', up); btn.addEventListener('pointercancel', up);
+});
+document.querySelectorAll('.villain').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.villain').forEach(x => x.classList.remove('selected'));
+  b.classList.add('selected'); villainType = b.dataset.villain;
+  $('vsName').textContent = villainType === 'verde' ? 'O VERDE' : 'KRAMPUS';
+}));
+$('fightBtn').addEventListener('click', startFight);
+$('againBtn').addEventListener('click', startFight);
+$('menuBtn').addEventListener('click', () => {
+  state = 'menu'; overEl.classList.add('hidden'); fcEl.classList.add('hidden'); menuEl.classList.remove('hidden');
+});
 
-/* ---------- desenho da luta: PIXEL ART estilo Street Fighter ---------- */
-// Hitbox do golpe / hurtbox do corpo (retângulos)
+/* ---------------- combate ---------------- */
 function hurtBox(f) {
-  const h = f.state === 'crouch' || (f.state === 'attack' && f.atkCrouch) ? 118 : 182;
-  return { x: f.x - 34, y: f.y - h, w: 68, h };
+  const h = f.crouching || f.state === 'down' || f.state === 'ko' ? 96 : 158;
+  return { x: f.x - 30, y: f.y - h, w: 60, h };
 }
 function attackBox(f) {
-  if (f.state !== 'attack' || !f.attack) return null;
-  const k = f.attackKey;
-  const punch = k === 'a' || k === 's';
-  const strong = k === 's' || k === 'x';
-  const w = (punch ? (strong ? 92 : 80) : (strong ? 104 : 92)) + (f.atkAir ? 16 : 0);
-  const h = punch ? 42 : 46;
-  let y;
-  if (f.atkAir) y = f.y - 118;
-  else if (f.atkCrouch) y = punch ? f.y - 104 : f.y - 62;
-  else y = punch ? f.y - 168 : (strong ? f.y - 148 : f.y - 108);
-  const x = f.face > 0 ? f.x + 26 : f.x - 26 - w;
-  return { x, y, w, h };
+  const atk = ATTACKS[f.attack]; if (!atk || !atk.box) return null;
+  const t = f.atkT / atk.dur;
+  if (t < atk.hit[0] || t > atk.hit[1]) return null;
+  const [bx, by, bw, bh] = atk.box;
+  const x = f.face > 0 ? f.x + bx : f.x - bx - bw;
+  return { x, y: f.y + by, w: bw, h: bh };
+}
+const overlap = (a, b) => a && b && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+function applyHit(att, def, dmg, opt) {
+  opt = opt || {};
+  const blocking = def.blocking && def.grounded && def.state !== 'hurt' && def.state !== 'down';
+  const hitX = def.x - att.face * 26, hitY = def.y - (def.crouching ? 74 : 122);
+  att.meter = clamp(att.meter + (blocking ? 4 : 9), 0, 100);
+  def.meter = clamp(def.meter + (blocking ? 6 : 7), 0, 100);
+  if (blocking) {
+    def.hp = Math.max(0, def.hp - Math.max(1, Math.round(dmg * .12)));
+    def.vx = att.face * (opt.push || 140) * .7; def.stun = Math.max(def.stun, .18);
+    burst(hitX, hitY, ['#5dc9ff', '#bfe9ff', '#ffffff'], 8, 130); sfx.block();
+    return 'block';
+  }
+  def.hp = Math.max(0, def.hp - dmg);
+  def.flashT = .12;
+  att.combo++; att.comboT = 1.1;
+  const airborne = !def.grounded;
+  if (opt.knockdown || def.hp <= 0) {
+    def.state = def.hp <= 0 ? 'ko' : 'down'; def.downT = 0;
+    def.vy = -330; def.vx = att.face * 300; def.grounded = false;
+  } else if (opt.launch || airborne) {
+    def.state = 'hurt'; def.stun = Math.max(def.stun, opt.stun || .34);
+    def.vy = -(opt.launch || 190); def.vx = att.face * (opt.push || 160); def.grounded = false;
+  } else {
+    def.state = 'hurt'; def.stun = Math.max(def.stun, opt.stun || .3);
+    def.vx = att.face * (opt.push || 140);
+  }
+  def.attack = null; def.spinning = false; def.buffer = null;
+  burst(hitX, hitY, ['#ffd166', '#ffffff', '#ff5d5d', '#7dff8a'], dmg >= 8 ? 22 : 13, dmg >= 8 ? 260 : 180);
+  sfx.hit(dmg >= 8);
+  hitstop = Math.max(hitstop, dmg >= 8 ? .07 : .04);
+  shake = Math.max(shake, dmg >= 8 ? 6 : 3);
+  return 'hit';
 }
 
-/* Cenário pixel art pré-renderizado em baixa resolução (480x270) e ampliado */
-let pixelBg = null;
+function aiControl(e, p, dt) {
+  const ctrl = { left: false, right: false, jump: false, down: false, block: false };
+  if (fight.phase !== 'fight' || e.state === 'hurt' || e.state === 'down' || e.state === 'ko') return ctrl;
+  const dist = p.x - e.x, adist = Math.abs(dist), toward = dist > 0 ? 'right' : 'left', away = dist > 0 ? 'left' : 'right';
+  const agg = 1 + fight.p.wins * .35 + (fight.round - 1) * .15; // fica mais bravo
+  e.aiT -= dt;
+  /* defesa reativa */
+  const pAtk = p.state === 'attack' && ATTACKS[p.attack] && p.atkT / ATTACKS[p.attack].dur < .5;
+  const projNear = fight.projectiles.some(pr => pr.owner === p && Math.abs(pr.x - e.x) < 190);
+  if ((pAtk && adist < 190 || projNear) && Math.random() < .055 * agg) e.aiPlan = { act: 'block', t: .4 };
+  if (e.aiPlan) {
+    e.aiPlan.t -= dt;
+    if (e.aiPlan.act === 'block') ctrl.block = true;
+    if (e.aiPlan.act === 'retreat') ctrl[away] = true;
+    if (e.aiPlan.t <= 0) e.aiPlan = null;
+    return ctrl;
+  }
+  if (e.meter >= 100 && adist < 560 && Math.random() < .012 * agg) { trySpecial(e); return ctrl; }
+  if (e.state === 'attack' || e.state === 'special') return ctrl;
+  if (adist > 330) {
+    ctrl[toward] = true;
+    if (Math.random() < .006 * agg) queueAttack(e, 'proj');
+    else if (Math.random() < .004) ctrl.jump = true;
+  } else if (adist > 150) {
+    ctrl[toward] = true;
+    const r = Math.random();
+    if (r < .008 * agg) queueAttack(e, 'spin');
+    else if (r < .014 * agg) { ctrl.jump = true; setTimeout(() => { if (fight && e.state !== 'hurt') queueAttack(e, Math.random() < .5 ? 'airKick' : 'airPunch'); }, 260); }
+    else if (r < .02 * agg) queueAttack(e, 'proj');
+  } else {
+    const r = Math.random();
+    if (r < .035 * agg) queueAttack(e, ['jab','jab','lkick','strong','hkick'][Math.random() * 5 | 0]);
+    else if (r < .045 * agg) { ctrl.down = true; queueAttack(e, Math.random() < .6 ? 'crKick' : 'crPunch'); }
+    else if (r < .055) e.aiPlan = { act: 'retreat', t: .35 };
+    else if (r < .065 * agg) e.aiPlan = { act: 'block', t: .35 };
+    else ctrl[toward] = Math.random() < .7;
+  }
+  if (e.hp < 30 && Math.random() < .01 * agg) ctrl[toward] = true; // desespero final
+  return ctrl;
+}
+
+function playerControl() {
+  return {
+    left: !!(keys['arrowleft'] || vkeys.left), right: !!(keys['arrowright'] || vkeys.right),
+    jump: !!(keys['arrowup'] || vkeys.jump), down: !!(keys['arrowdown'] || vkeys.down),
+    block: !!vkeys.block
+  };
+}
+
+function updateFighter(f, foe, ctrl, dt) {
+  f.animT += dt; f.flashT = Math.max(0, f.flashT - dt);
+  f.comboT -= dt; if (f.comboT <= 0) f.combo = 0;
+  f.bufferT -= dt; if (f.bufferT <= 0) f.buffer = null;
+  const wasGrounded = f.grounded;
+
+  if (f.state === 'ko' || f.state === 'down') {
+    f.downT += dt;
+    if (!f.grounded) { f.vy += 1900 * dt; f.y += f.vy * dt; f.x += f.vx * dt; f.vx *= .96;
+      if (f.y >= FLOOR) { f.y = FLOOR; f.grounded = true; burst(f.x, FLOOR, ['#ffffff','#cfe8ff'], 16, 150); shake = Math.max(shake, 4); } }
+    if (f.state === 'down' && f.grounded && f.downT > .85) { f.state = 'getup'; f.t = 0; }
+    f.x = clamp(f.x, 56, W - 56);
+    return;
+  }
+  if (f.state === 'getup') { f.t += dt; if (f.t > .34) f.state = 'idle'; return; }
+  if (f.state === 'win') return;
+  if (f.state === 'special') { f.specT += dt; if (f.specT > 1.15) f.state = 'idle'; return; }
+
+  /* física vertical */
+  if (!f.grounded) {
+    f.vy += 1900 * dt; f.y += f.vy * dt;
+    if (f.y >= FLOOR) {
+      f.y = FLOOR; f.grounded = true; f.vy = 0; f.landT = .14;
+      if (f.state === 'hurt') { f.state = 'down'; f.downT = 0; burst(f.x, FLOOR, ['#ffffff','#cfe8ff'], 12, 130); }
+      else if (f.state === 'attack' && ATTACKS[f.attack] && ATTACKS[f.attack].air) { f.state = 'idle'; f.attack = null; }
+    }
+  }
+  f.landT = Math.max(0, f.landT - dt);
+
+  if (f.state === 'hurt') {
+    f.stun -= dt; f.x += f.vx * dt; f.vx *= f.grounded ? .82 : .985;
+    if (f.stun <= 0 && f.grounded) f.state = 'idle';
+    f.x = clamp(f.x, 56, W - 56);
+    return;
+  }
+
+  /* encarar o oponente quando livre no chão */
+  if (f.grounded && f.state !== 'attack') f.face = foe.x >= f.x ? 1 : -1;
+
+  if (f.state === 'attack') {
+    const atk = ATTACKS[f.attack];
+    f.atkT += dt;
+    if (atk.move) { f.x += f.face * atk.move * dt; f.spinAngle += dt * 19; }
+    if (f.attack === 'proj' && !f.hasHit && f.atkT / atk.dur >= atk.spawnAt) {
+      f.hasHit = true; sfx.proj();
+      fight.projectiles.push({ owner: f, x: f.x + f.face * 74, y: f.y - 128, vx: f.face * 560, t: 0,
+        kind: f.type === 'santa' ? 'gift' : f.type === 'verde' ? 'snowball' : 'fire' });
+    }
+    /* cancelamento de combo */
+    if (f.buffer && atk.cancel && f.hasHit && f.atkT / atk.dur > .55) {
+      const next = f.buffer; f.buffer = null; doAttack(f, next); return;
+    }
+    if (f.atkT >= atk.dur) {
+      f.state = f.grounded ? 'idle' : 'jump'; f.attack = null; f.spinning = false;
+      if (f.buffer) { const next = f.buffer; f.buffer = null; doAttack(f, next); }
+    }
+    f.x = clamp(f.x, 56, W - 56);
+    return;
+  }
+
+  /* livre: mover / agachar / pular / defender */
+  f.crouching = !!(ctrl.down && f.grounded);
+  const backHeld = f.face > 0 ? ctrl.left : ctrl.right;
+  f.blocking = !!(f.grounded && (ctrl.block || (backHeld && (foe.state === 'attack' || fight.projectiles.some(pr => pr.owner === foe)))));
+  const speed = f.type === 'krampus' ? 252 : 238;
+  f.walkDir = 0;
+  if (!f.crouching) {
+    if (ctrl.left) { f.x -= speed * dt * (f.grounded ? 1 : .82); f.walkDir = -1; }
+    if (ctrl.right) { f.x += speed * dt * (f.grounded ? 1 : .82); f.walkDir = 1; }
+  }
+  if (ctrl.jump && f.grounded && !f.crouching) {
+    f.vy = -880; f.grounded = false; f.y -= 2; f.state = 'jump'; sfx.jump();
+    burst(f.x, FLOOR, ['#ffffff'], 6, 80);
+  } else if (f.grounded) {
+    f.state = f.crouching ? 'crouch' : (f.walkDir ? 'walk' : 'idle');
+  } else f.state = 'jump';
+  if (!wasGrounded && f.grounded && f.buffer) { const n = f.buffer; f.buffer = null; doAttack(f, n); }
+  f.x = clamp(f.x, 56, W - 56);
+}
+
+function resolveHits() {
+  const f = fight;
+  for (const [att, def] of [[f.p, f.e], [f.e, f.p]]) {
+    if (att.state !== 'attack' || !att.attack) continue;
+    const atk = ATTACKS[att.attack];
+    if (!atk.box) continue;
+    const maxHits = atk.multi || 1;
+    if (att.hitCount >= maxHits) continue;
+    if (atk.multi && att.atkT < att.hitCount * .3) continue; // giro acerta em intervalos
+    if (overlap(attackBox(att), hurtBox(def))) {
+      const res = applyHit(att, def, atk.dmg, atk);
+      if (res === 'hit' || res === 'block') { att.hasHit = true; att.hitCount++; }
+    }
+  }
+  /* projéteis */
+  for (const pr of fight.projectiles) {
+    const def = pr.owner === f.p ? f.e : f.p;
+    if (!pr.dead && overlap({ x: pr.x - 20, y: pr.y - 20, w: 40, h: 40 }, hurtBox(def))) {
+      applyHit(pr.owner, def, 7, { push: 170, stun: .36 });
+      pr.dead = true;
+      burst(pr.x, pr.y, pr.kind === 'gift' ? ['#ffd166','#ff5d5d','#7dff8a'] : pr.kind === 'snowball' ? ['#b8e986','#ffffff'] : ['#ff9f43','#ff5d5d'], 18, 220);
+    }
+    /* projétil x projétil se anulam */
+    for (const q of fight.projectiles)
+      if (q !== pr && !q.dead && Math.abs(q.x - pr.x) < 36 && Math.abs(q.y - pr.y) < 36) { pr.dead = q.dead = true; burst(pr.x, pr.y, ['#ffffff','#ffd166'], 20, 240); }
+  }
+  fight.projectiles = fight.projectiles.filter(pr => !pr.dead && pr.x > -60 && pr.x < W + 60);
+  /* especial: trenó atravessa e acerta */
+  const sp = f.specFx;
+  if (sp) {
+    sp.t += 1 / 60;
+    sp.x += sp.owner.face * 780 / 60;
+    const def = sp.owner === f.p ? f.e : f.p;
+    if (!sp.hitDone && Math.abs(sp.x - def.x) < 86 && def.state !== 'ko') {
+      sp.hitDone = true;
+      applyHit(sp.owner, def, SPECIAL_DMG, { push: 420, stun: .6, launch: 420, knockdown: true });
+      flashA = Math.max(flashA, .35); shake = Math.max(shake, 10);
+    }
+    if (sp.t > 1.5) f.specFx = null;
+  }
+}
+
+function checkRoundEnd() {
+  const f = fight;
+  if (f.phase !== 'fight') return;
+  let winner = null;
+  if (f.e.hp <= 0) winner = f.p;
+  else if (f.p.hp <= 0) winner = f.e;
+  else if (f.timer <= 0) winner = f.p.hp >= f.e.hp ? f.p : f.e;
+  if (!winner) return;
+  winner.wins++;
+  f.phase = 'roundEnd'; f.phaseT = 0; f.winner = winner;
+  f.announce = (f.p.hp <= 0 || f.e.hp <= 0) ? 'K.O.!' : 'TEMPO!';
+  f.announceT = 2.2; sfx.ko(); shake = Math.max(shake, 9);
+  const loser = winner === f.p ? f.e : f.p;
+  if (loser.hp > 0) { loser.state = 'down'; loser.downT = 0; }
+  if (winner.state !== 'ko') winner.state = 'win';
+}
+
+function updateFight(dt) {
+  const f = fight;
+  f.phaseT += dt;
+  f.announceT = Math.max(0, f.announceT - dt);
+  if (f.phase === 'intro') {
+    if (f.phaseT > 1.5 && f.announce !== 'FIGHT!') { f.announce = 'FIGHT!'; f.announceT = .7; sfx.bell(); }
+    if (f.phaseT > 2.0) { f.phase = 'fight'; f.phaseT = 0; }
+  } else if (f.phase === 'fight') {
+    f.timer = Math.max(0, f.timer - dt);
+    updateFighter(f.p, f.e, playerControl(), dt);
+    updateFighter(f.e, f.p, aiControl(f.e, f.p, dt), dt);
+    /* corpos não se atravessam */
+    const minD = 62, d = f.e.x - f.p.x;
+    if (Math.abs(d) < minD && f.p.grounded && f.e.grounded && f.p.state !== 'down' && f.e.state !== 'down') {
+      const push = (minD - Math.abs(d)) / 2 * Math.sign(d || 1);
+      f.p.x = clamp(f.p.x - push, 56, W - 56); f.e.x = clamp(f.e.x + push, 56, W - 56);
+    }
+    for (const pr of f.projectiles) { pr.t += dt; pr.x += pr.vx * dt; }
+    resolveHits();
+    checkRoundEnd();
+  } else if (f.phase === 'roundEnd') {
+    updateFighter(f.p, f.e, {}, dt);
+    updateFighter(f.e, f.p, {}, dt);
+    if (f.phaseT > 2.6) {
+      if (f.p.wins >= 2 || f.e.wins >= 2) endMatch();
+      else { f.round++; resetRound(false); }
+    }
+  }
+  specialBtn.classList.toggle('hidden', !(f.p.meter >= 100 && f.phase === 'fight'));
+  f.camX = clamp(((f.p.x + f.e.x) / 2 - W / 2) * .12, -34, 34);
+}
+
+/* ---------------- cenário pixel art ---------------- */
+let bgCanvas = null;
 function makePixelBg() {
-  const c = document.createElement('canvas'); c.width = 560; c.height = 270;
+  const s = 4, c = document.createElement('canvas');
+  c.width = W / s; c.height = H / s;
   const g = c.getContext('2d');
-  const P = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x | 0, y | 0, w, h); };
-  // céu em faixas
-  const sky = ['#060b2e', '#0a1440', '#101d55', '#182a6b', '#22377f'];
-  sky.forEach((col, i) => P(0, i * 34, 560, 34, col));
-  // estrelas
-  for (let i = 0; i < 130; i++) {
-    const x = (i * 73) % 560, y = (i * 41) % 130;
-    P(x, y, i % 5 === 0 ? 2 : 1, i % 5 === 0 ? 2 : 1, i % 3 ? '#cfe0ff' : '#ffe9a8');
+  const sky = g.createLinearGradient(0, 0, 0, c.height);
+  sky.addColorStop(0, '#0a1440'); sky.addColorStop(.55, '#1b2f6e'); sky.addColorStop(1, '#3a4a8a');
+  g.fillStyle = sky; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#f7ead0'; g.beginPath(); g.arc(205, 26, 15, 0, 6.29); g.fill();      // lua
+  g.fillStyle = '#e8d9b8'; g.beginPath(); g.arc(200, 22, 4, 0, 6.29); g.arc(211, 31, 3, 0, 6.29); g.fill();
+  g.fillStyle = '#ffffff';
+  for (let i = 0; i < 70; i++) g.fillRect(Math.random() * c.width, Math.random() * 62, 1, 1);
+  g.fillStyle = '#24356e';                                                            // montanhas
+  g.beginPath(); g.moveTo(0, 96);
+  [[30,58],[58,88],[92,48],[128,86],[162,60],[198,92],[240,66]].forEach(p => g.lineTo(p[0], p[1]));
+  g.lineTo(240, 110); g.lineTo(0, 110); g.fill();
+  g.fillStyle = '#dfeaff';
+  [[92,48],[30,58],[162,60]].forEach(p => { g.beginPath(); g.moveTo(p[0]-7,p[1]+9); g.lineTo(p[0],p[1]); g.lineTo(p[0]+7,p[1]+9); g.fill(); });
+  /* vila */
+  const houses = [[6,66,34,44,'#4a2f4f'],[46,74,28,36,'#374a3a'],[80,60,38,50,'#503a2e'],[124,72,30,38,'#2f4460'],[160,64,36,46,'#46315e'],[202,76,32,34,'#3b2f5e']];
+  const lightCols = ['#ff5d5d','#ffd166','#5dff8f','#5dc9ff','#ff8ff5'];
+  for (const [x, y, w, h, col] of houses) {
+    g.fillStyle = col; g.fillRect(x, y, w, h);
+    g.fillStyle = '#20142e'; g.beginPath(); g.moveTo(x - 3, y + 2); g.lineTo(x + w / 2, y - 13); g.lineTo(x + w + 3, y + 2); g.fill();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(x - 3, y + 2); g.lineTo(x + w / 2, y - 13); g.lineTo(x + w + 3, y + 2); g.lineTo(x + w, y + 4); g.lineTo(x + w / 2, y - 9); g.lineTo(x, y + 4); g.fill();
+    g.fillStyle = '#5a4632'; g.fillRect(x + w - 9, y - 16, 5, 10);                    // chaminé
+    g.fillStyle = 'rgba(255,255,255,.75)';
+    g.fillRect(x + w - 8, y - 21, 3, 3); g.fillRect(x + w - 6, y - 26, 4, 4);
+    for (let r = 0; r < 2; r++) for (let cc = 0; cc < 2; cc++) {
+      g.fillStyle = (r + cc) % 2 ? '#ffd782' : '#ffb84d';
+      g.fillRect(x + 5 + cc * (w - 15), y + 8 + r * 16, 7, 9);
+      g.fillStyle = '#20142e'; g.fillRect(x + 8 + cc * (w - 15), y + 8 + r * 16, 1, 9);
+    }
+    for (let i = 0; i <= 8; i++) { g.fillStyle = lightCols[i % 5]; g.fillRect(x + i * w / 8, y + 3 + Math.sin(i / 8 * Math.PI) * 2, 2, 2); }
   }
-  // lua pixelada
-  const mx = 402, my = 68;
-  for (let dy = -17; dy <= 17; dy++) for (let dx = -17; dx <= 17; dx++)
-    if (dx * dx + dy * dy < 289) P(mx + dx, my + dy, 1, 1, dx + dy > 8 ? '#e8dfc0' : '#fff6d8');
-  P(mx - 6, my - 4, 5, 4, '#ddd2ac'); P(mx + 5, my + 7, 4, 3, '#ddd2ac');
-  // montanhas nevadas
-  g.fillStyle = '#1c2c5e';
-  g.beginPath(); g.moveTo(0, 168);
-  [40, 108, 92, 70, 150, 96, 210, 64, 268, 104, 330, 74, 392, 112, 452, 80, 512, 106, 560, 88]
-    .forEach((y, i) => g.lineTo(i * 62, y));
-  g.lineTo(560, 190); g.lineTo(0, 190); g.closePath(); g.fill();
-  g.fillStyle = '#dfe9ff';
-  [[62, 108], [248, 64], [434, 112]].forEach(([x, y]) => {
-    g.beginPath(); g.moveTo(x - 13, y + 16); g.lineTo(x, y); g.lineTo(x + 13, y + 16);
-    g.lineTo(x + 5, y + 11); g.lineTo(x, y + 17); g.lineTo(x - 6, y + 11); g.closePath(); g.fill();
-  });
-  // vila: casas pixeladas com janelas acesas e luzinhas
-  const houseCols = ['#3a2b52', '#4a2c40', '#2c3a5c', '#4c3626', '#2f4a3c', '#41305e', '#503a2e'];
-  let hx = -8;
-  for (let i = 0; hx < 560; i++) {
-    const w = 58 + (i * 29) % 30, h = 52 + (i * 37) % 34, top = 196 - h;
-    P(hx, top, w, h, houseCols[i % houseCols.length]);
-    // telhado em degraus com neve
-    for (let r = 0; r < 9; r++) {
-      P(hx - 4 + r * 2, top - 2 - r * 2, w + 8 - r * 4, 2, r > 5 ? '#eef3ff' : '#5c2436');
+  /* pinheiros */
+  for (const [x, sc] of [[38,1],[118,.8],[196,1.1],[228,.75]]) {
+    g.fillStyle = '#4a2f16'; g.fillRect(x + 5 * sc, 104, 4 * sc, 8);
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = i % 2 ? '#1d5c33' : '#256b3c';
+      const w = (22 - i * 5) * sc, y = 104 - i * 13 * sc;
+      g.beginPath(); g.moveTo(x + 7 * sc - w / 2, y); g.lineTo(x + 7 * sc, y - 16 * sc); g.lineTo(x + 7 * sc + w / 2, y); g.fill();
     }
-    P(hx + w - 16, top - 24, 8, 16, '#6b4a3a'); // chaminé
-    P(hx + w - 15, top - 28, 3, 4, 'rgba(255,255,255,.75)');
-    P(hx + w - 11, top - 33, 4, 5, 'rgba(255,255,255,.55)');
-    // janelas
-    for (let wy = top + 10; wy < 188; wy += 17) for (let wx = hx + 8; wx < hx + w - 12; wx += 19) {
-      const on = ((wx * 7 + wy * 13) % 5) !== 0;
-      P(wx, wy, 9, 11, on ? '#ffd166' : '#141c3c');
-      if (on) { P(wx + 4, wy, 1, 11, '#8a5a1e'); P(wx, wy + 5, 9, 1, '#8a5a1e'); }
-    }
-    // luzinhas do beiral
-    for (let lx = hx - 2; lx < hx + w + 2; lx += 7)
-      P(lx, top + 3 + Math.round(Math.sin(lx * .3) * 1.6), 3, 3, LIGHT_COLORS[(lx / 7 | 0) % 5]);
-    hx += w + 7;
+    for (let i = 0; i < 7; i++) { g.fillStyle = lightCols[i % 5]; g.fillRect(x + 2 + (i * 37 % 12), 78 + i * 4, 2, 2); }
+    g.fillStyle = '#ffd166'; g.fillRect(x + 6, 62, 3, 3);
   }
-  // pinheiros
-  const tree = (x, s) => {
-    P(x - 2 * s, 196 - 8 * s, 4 * s, 8 * s, '#5a3a22');
-    for (let i = 0; i < 4; i++) {
-      const w = (30 - i * 6) * s, y = 196 - (10 + i * 13) * s;
-      for (let r = 0; r < 13 * s; r += 2) P(x - w / 2 + r * .8, y - r, w - r * 1.6, 2, i % 2 ? '#14532d' : '#1b6b3a');
+  /* chão de neve / ringue */
+  g.fillStyle = '#eaf3ff'; g.fillRect(0, 110, c.width, c.height - 110);
+  g.fillStyle = '#c9ddf7'; g.fillRect(0, 110, c.width, 3);
+  g.fillStyle = 'rgba(160,190,235,.55)';
+  for (let i = 0; i < 26; i++) g.fillRect((i * 53) % c.width, 116 + (i * 29) % 16, 9, 2);
+  g.fillStyle = '#b31b2e'; g.fillRect(0, 124, c.width, 2);                            // linha do ringue
+  bgCanvas = c;
+}
+makePixelBg();
+
+/* ---------------- pose atual do lutador ---------------- */
+function currentPose(f) {
+  const t = f.animT;
+  switch (f.state) {
+    case 'attack': {
+      const atk = ATTACKS[f.attack];
+      return animPose(atk.frames, clamp(f.atkT / atk.dur, 0, 1));
     }
-    for (let i = 0; i < 8; i++) P(x + Math.sin(i * 2.4) * 11 * s, 196 - (16 + i * 6) * s, 3, 3, LIGHT_COLORS[i % 5]);
-    P(x - 2, 196 - 64 * s, 4, 4, '#ffd166');
-  };
-  tree(26, 1); tree(150, .8); tree(404, .9); tree(532, 1.05);
-  // chão de neve em faixas + brilhos
-  P(0, 196, 560, 74, '#c9d8f5');
-  P(0, 196, 560, 5, '#ffffff');
-  P(0, 214, 560, 4, '#aebfe6'); P(0, 238, 560, 5, '#9db1dd'); P(0, 260, 560, 10, '#8ba3d4');
-  for (let i = 0; i < 90; i++) P((i * 61) % 560, 202 + (i * 37) % 62, 3, 1, '#ffffff');
-  for (let i = 0; i < 26; i++) P((i * 97) % 560, 206 + (i * 43) % 56, 5, 2, '#b7c8ec');
-  return c;
+    case 'special': return animPose([[0,'idle0'],[.25,'specPose'],[.8,'specPose'],[1,'idle0']], clamp(f.specT / 1.15, 0, 1));
+    case 'hurt': return POSES[f.grounded ? (f.stun > .3 ? 'hurtH' : 'hurtL') : 'launched'];
+    case 'down': case 'ko': return f.grounded ? POSES.koDown : POSES.launched;
+    case 'getup': return animPose([[0,'koDown'],[.55,'getup'],[1,'idle0']], clamp(f.t / .34, 0, 1));
+    case 'win': return animPose([[0,'win0'],[.5,'win1'],[1,'win0']], (t * 1.6) % 1);
+    case 'jump': return POSES[f.vy < -260 ? 'jumpUp' : f.vy > 260 ? 'jumpFall' : 'jumpTop'];
+    case 'crouch': return POSES[f.blocking ? 'crouchBlock' : 'crouch'];
+    case 'walk': {
+      const idx = Math.floor(t * 9) % 6;
+      return POSES['walk' + (f.walkDir === f.face ? idx : 5 - idx)];
+    }
+    default:
+      if (f.landT > 0) return POSES.land;
+      if (f.blocking) return POSES.block;
+      return animPose([[0,'idle0'],[.25,'idle1'],[.5,'idle2'],[.75,'idle3'],[1,'idle0']], (t * .9) % 1);
+  }
 }
 
-/* Sprites pixel art: desenhados numa grade de "pixels" grandes (U=6px) */
-const PU = 6;
-const FIGHT_PAL = {
-  santa:   { main: '#d62839', dark: '#9c1626', light: '#f04a5a', skin: '#f6c79b', skinD: '#dd9a68',
-             hair: '#ffffff', hairD: '#cfd8e6', shoe: '#26221f', accent: '#ffd166' },
-  krampus: { main: '#43303e', dark: '#2b1e29', light: '#5c4356', skin: '#7a5138', skinD: '#5c3a28',
-             hair: '#241722', hairD: '#17101c', shoe: '#17121a', accent: '#ffd166' },
-  verde:   { main: '#4c8a2f', dark: '#35631f', light: '#6cb544', skin: '#5da23a', skinD: '#47802a',
-             hair: '#35631f', hairD: '#274d15', shoe: '#35631f', accent: '#d62839' }
-};
-function drawPixelFighter(f) {
-  const flash = f.flash > 0 && Math.sin(elapsed * 80) > 0;
-  const C = flash
-    ? { main: '#fff', dark: '#fff', light: '#fff', skin: '#fff', skinD: '#fff', hair: '#fff', hairD: '#fff', shoe: '#fff', accent: '#fff' }
-    : FIGHT_PAL[f.type];
-  const OUT = '#120e1e';
-  // sombra pixelada
-  const airH = Math.max(0, ARENA_FLOOR - f.y);
-  ctx.fillStyle = 'rgba(18,26,64,.4)';
-  const sw = Math.max(34, 88 - airH * .22);
-  ctx.fillRect(f.x - sw / 2, ARENA_FLOOR + 6, sw, 7);
-  ctx.fillRect(f.x - sw / 2 + 8, ARENA_FLOOR + 13, sw - 16, 5);
-
-  ctx.save();
-  ctx.translate(Math.round(f.x), Math.round(f.y));
-  ctx.scale(f.face, 1);
-  const px = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(Math.round(x * PU), Math.round(y * PU), Math.ceil(w * PU), Math.ceil(h * PU)); };
-  const box = (x, y, w, h, col) => { px(x - .38, y - .38, w + .76, h + .76, OUT); px(x, y, w, h, col); };
-  const pline = (x1, y1, x2, y2, thick, col) => {
-    const steps = Math.max(2, Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) * 2));
-    for (let i = 0; i <= steps; i++) {
-      const x = x1 + (x2 - x1) * i / steps, y = y1 + (y2 - y1) * i / steps;
-      px(x - thick / 2 - .34, y - thick / 2 - .34, thick + .68, thick + .68, OUT);
-    }
-    for (let i = 0; i <= steps; i++) {
-      const x = x1 + (x2 - x1) * i / steps, y = y1 + (y2 - y1) * i / steps;
-      px(x - thick / 2, y - thick / 2, thick, thick, col);
-    }
-  };
-  const fist = (x, y, col) => { box(x - 1.5, y - 1.5, 3, 3, col); px(x - .5, y - 1.5, 1, 1, 'rgba(255,255,255,.35)'); };
-  const boot = (x, y, col) => { box(x - 1.6, y - 1.7, 4.6, 1.9, col); px(x + 1.4, y - 2.3, 1.6, .8, col); };
-
-  const t = elapsed;
-  const ko = f.state === 'ko';
-  if (ko) {
-    const fall = Math.min(1, f.stateT * 2.6);
-    ctx.rotate(-fall * 1.5);
-    ctx.translate(0, -fall * 4);
-  }
-  // ---- pose (juntas em unidades de pixel) ----
-  const idleFr = [0, 1, 1, 0, -1, -1][Math.floor(t * 7 + (f.isPlayer ? 0 : 3)) % 6];
-  let hip = [0, -15], sho = [1, -25], head = [3, -30];
-  let fistF = [9, -24 + idleFr * .4], elbF = [6, -19];
-  let fistB = [5, -21 - idleFr * .4], elbB = [-1, -18];
-  let footF = [6, 0], kneeF = [5, -8], footB = [-7, 0], kneeB = [-5, -8];
-  let lean = 0;
-  const crouchPose = () => {
-    hip = [0, -9]; sho = [3, -17]; head = [6, -21];
-    fistF = [11, -16]; elbF = [8, -11]; fistB = [7, -13]; elbB = [1, -10];
-    footF = [8, 0]; kneeF = [9, -7]; footB = [-7, 0]; kneeB = [-4, -6];
-  };
-  if (f.state === 'idle') { hip[1] += idleFr * .45; sho[1] += idleFr * .45; head[1] += idleFr * .45; }
-  else if (f.state === 'walk') {
-    const s = Math.sin(f.walkPh), c = Math.cos(f.walkPh);
-    footF = [s * 7, -Math.max(0, c) * 2.4]; kneeF = [s * 4 + 2, -8];
-    footB = [-s * 7, -Math.max(0, -c) * 2.4]; kneeB = [-s * 4 - 2, -8];
-    fistF = [9 - s * 2.4, -24]; fistB = [5 + s * 2.4, -21];
-    hip[1] += Math.abs(Math.sin(f.walkPh)) * -.6; sho[1] += Math.abs(Math.sin(f.walkPh)) * -.6; head[1] += Math.abs(Math.sin(f.walkPh)) * -.6;
-  } else if (f.state === 'jump') {
-    footF = [7, -6]; kneeF = [8, -11]; footB = [-5, -8]; kneeB = [-3, -12];
-    fistF = [10, -28]; elbF = [7, -23]; fistB = [3, -27]; elbB = [-2, -22];
-  } else if (f.state === 'crouch') crouchPose();
-  else if (f.state === 'block') {
-    fistF = [10, -27]; elbF = [8, -21]; fistB = [10, -20]; elbB = [6, -16];
-    footF = [7, 0]; footB = [-8, 0]; lean = -.06;
-  } else if (f.state === 'hit') {
-    lean = -.24; sho = [-1, -25]; head = [0, -30];
-    fistF = [7, -30]; elbF = [4, -24]; fistB = [-7, -28]; elbB = [-5, -21];
-    footF = [5, 0]; footB = [-9, 0];
-  } else if (f.state === 'special') {
-    const up = Math.min(1, f.stateT * 6);
-    fistF = [9, -25 - 11 * up]; elbF = [7, -26];
-    fistB = [-7, -25 - 11 * up]; elbB = [-5, -26];
-    footF = [8, 0]; footB = [-8, 0];
-    // aura pixelada
-    for (let i = 0; i < 14; i++) {
-      const a = t * 9 + i * 2.4, r = 13 + Math.sin(t * 13 + i) * 2.5;
-      px(Math.cos(a) * r, -17 + Math.sin(a) * r * 1.25, 1.6, 1.6,
-        f.type === 'santa' ? '#ffd166' : (f.type === 'krampus' ? '#ff7b3d' : '#8fe388'));
-    }
-  } else if (f.state === 'attack' && f.attack) {
-    const atk = f.attack, tt = f.stateT;
-    const ext = tt < atk.startup ? (tt / atk.startup) * .3
-      : tt < atk.startup + atk.active ? 1
-      : Math.max(0, 1 - (tt - atk.startup - atk.active) / atk.recover);
-    const strong = f.attackKey === 's' || f.attackKey === 'x';
-    if (f.atkCrouch) crouchPose();
-    if (f.attackKey === 'a' || f.attackKey === 's') {
-      const reach = (strong ? 17 : 14.5) * ext;
-      const fy = f.atkAir ? -22 : (f.atkCrouch ? -16 : -26);
-      fistF = [4 + reach, fy]; elbF = [4 + reach * .55, fy + 2.6];
-      fistB = [2, -20]; elbB = [-3, -17];
-      lean = ext * .14;
-      if (ext > .6) { // rastro do soco
-        px(fistF[0] - 5, fy - .8, 3.6, 1.6, 'rgba(255,255,255,.55)');
-        px(fistF[0] - 8.4, fy - .4, 2.6, .9, 'rgba(255,255,255,.3)');
-      }
-    } else {
-      const reach = (strong ? 19 : 16) * ext;
-      const fy = f.atkAir ? -13 : (f.atkCrouch ? -4.5 : (strong ? -21 : -14));
-      footF = [3 + reach, -8 + (fy + 8) * ext]; kneeF = [4 + reach * .5, -10 + (fy + 10) * ext * .6];
-      fistF = [4, -21]; elbF = [1, -16]; fistB = [-6, -27]; elbB = [-4, -21];
-      lean = -ext * .17;
-      if (ext > .6) px(footF[0] - 5.4, footF[1] - .8, 3.8, 1.6, 'rgba(255,255,255,.5)');
-    }
-  }
-  ctx.rotate(lean);
-
-  // ---- cauda / saco nas costas ----
-  if (f.type === 'krampus') {
-    pline(-4, -15, -11, -10 + Math.sin(t * 5) * 1.6, 1.7, C.dark);
-    px(-12.6, -12 + Math.sin(t * 5) * 1.6, 2.6, 2.6, C.dark);
-  } else if (f.type === 'santa') {
-    box(-10.5, -26, 6.4, 9, '#8a5a2b'); px(-9.6, -27.6, 4.6, 2, '#6e4520');
-    box(-9.4, -30.4, 3.4, 3.4, '#2a9d8f'); px(-8.2, -30.4, 1, 3.4, '#ffd166');
-  } else {
-    box(-10, -24, 5.6, 8, '#7a5a34'); px(-9, -25.4, 3.6, 1.8, '#5c4326');
-  }
-  // ---- membros de trás ----
-  pline(sho[0] - 2, sho[1] + 1, elbB[0], elbB[1], 3.1, C.dark);
-  pline(elbB[0], elbB[1], fistB[0], fistB[1], 2.8, C.dark);
-  fist(fistB[0], fistB[1], f.type === 'santa' ? C.skin : C.skinD);
-  pline(hip[0] - 1.6, hip[1], kneeB[0], kneeB[1], 3.6, C.dark);
-  pline(kneeB[0], kneeB[1], footB[0], footB[1] - 1.4, 3.2, C.dark);
-  boot(footB[0], footB[1], C.shoe);
-  // ---- torso pixelado (faixas empilhadas) ----
-  const torsoTop = sho[1] - 1, torsoBot = hip[1] + 1.6;
-  const rows = Math.max(4, Math.round(torsoBot - torsoTop));
-  for (let i = 0; i < rows; i++) {
-    const yy = torsoTop + i;
-    const wHalf = 4.6 + Math.sin(i / rows * Math.PI) * 2.1; // barriga
-    const cx = hip[0] + (sho[0] - hip[0]) * (1 - i / rows) + .6;
-    px(cx - wHalf - .38, yy, .76, 1.05, OUT);
-    px(cx + wHalf - .38, yy, .76, 1.05, OUT);
-    px(cx - wHalf, yy, wHalf * 2, 1.05, i < 2 ? C.light : C.main);
-    px(cx - wHalf, yy, 1.7, 1.05, C.dark); // sombra lateral
-  }
-  if (f.type === 'santa') {
-    px(sho[0] + 2.2, torsoTop, 2.2, rows - 2.4, '#ffffff'); // faixa branca
-    px(hip[0] - 5.6, hip[1] - 2.2, 12.4, 2.6, '#26221f'); // cinto
-    px(hip[0] + .4, hip[1] - 2.6, 3.6, 3.4, '#ffd166');
-    px(hip[0] + 1.5, hip[1] - 1.6, 1.5, 1.6, '#26221f');
-  } else if (f.type === 'krampus') {
-    for (let i = 0; i < 5; i++) px(sho[0] + 2.6, torsoTop + 2 + i * 1.7, 2.6, 1.2, C.light); // peito
-    for (let i = 0; i < 6; i++) px(sho[0] - 4 + i * 1.7, torsoTop + 3.4 + Math.abs(i - 2.5) * .8, 1.3, 1.3, '#9aa3b2'); // corrente
-    [-2.6, .8, 4].forEach(bx => { px(sho[0] + bx, torsoTop + 6.4, 1.9, 1.9, '#ffd166'); px(sho[0] + bx + .6, torsoTop + 7.6, .7, .7, '#8a5a1e'); }); // sinos
-  } else {
-    for (let i = 0; i < 5; i++) px(sho[0] + 2.4, torsoTop + 2 + i * 1.7, 2.8, 1.2, '#79b34d'); // barriga
-    for (let i = 0; i < 7; i++) px(sho[0] - 6.4, torsoTop + i * 1.5, 1.8, 1, C.dark); // espinhos costas
-  }
-  // ---- membros da frente ----
-  pline(hip[0] + 1.8, hip[1], kneeF[0], kneeF[1], 3.9, C.main);
-  pline(kneeF[0], kneeF[1], footF[0], footF[1] - 1.4, 3.4, C.main);
-  boot(footF[0], footF[1], C.shoe);
-  pline(sho[0] + 2, sho[1] + 1, elbF[0], elbF[1], 3.3, C.main);
-  pline(elbF[0], elbF[1], fistF[0], fistF[1], 3, C.main);
-  fist(fistF[0], fistF[1], C.skin);
-  if (f.type !== 'santa') { // garras
-    px(fistF[0] + 1.4, fistF[1] - 1.7, 2.2, .8, '#e8ddc9');
-    px(fistF[0] + 1.7, fistF[1] - .4, 2.4, .8, '#e8ddc9');
-    px(fistF[0] + 1.4, fistF[1] + .9, 2.2, .8, '#e8ddc9');
-  }
-  // guarda
-  if (f.state === 'block') {
-    px(11.6, -30, 1.5, 17, 'rgba(155,231,255,.9)');
-    px(13.4, -28, 1, 13, 'rgba(155,231,255,.45)');
-    px(10, -24, 1.2, 6, 'rgba(255,255,255,.8)');
-  }
-  // ---- cabeça pixelada ----
-  const [hx, hy] = head;
-  const headRows = [[-3, 6.4], [-4, 8.4], [-4.6, 9.6], [-4.6, 9.6], [-4.2, 9.2], [-3.4, 8], [-2.2, 6]];
-  headRows.forEach(([off, w], i) => {
-    px(hx + off - .38, hy - 4 + i * 1.28, .76, 1.34, OUT);
-    px(hx + off + w - .38, hy - 4 + i * 1.28, .76, 1.34, OUT);
-    px(hx + off, hy - 4 + i * 1.28, w, 1.34, C.skin);
-  });
-  px(hx - 4.4, hy - 1.4, 1.8, 4.6, C.skinD); // sombra
-  if (f.type === 'santa') {
-    // barba branca grande
-    const beard = [[-2.6, 8.6], [-2.2, 9.4], [-1.4, 8.8], [-.4, 7.4], [.6, 5.6], [1.6, 3.6]];
-    beard.forEach(([off, w], i) => { px(hx + off, hy + 2.6 + i * 1.5, w, 1.56, C.hair); px(hx + off, hy + 2.6 + i * 1.5, 1.3, 1.56, C.hairD); });
-    px(hx + 2.6, hy + 1.6, 4.6, 1.7, '#ffffff'); // bigode
-    px(hx + 4.8, hy - .4, 1.7, 1.7, '#e87a5a'); // nariz
-    if (ko) { px(hx + 2.4, hy - 2.2, 2.4, .8, '#26221f'); px(hx + 3.2, hy - 3, .8, 2.4, '#26221f'); }
-    else px(hx + 3.2, hy - 2, 1.2, 1.7, '#26221f'); // olho
-    px(hx + 2.2, hy - 3.4, 2.8, 1, '#ffffff'); // sobrancelha
-    px(hx + .6, hy + .8, 2, 1.6, '#f2a18a'); // bochecha
-    // gorro caído p/ trás
-    px(hx - 5, hy - 6.4, 10.6, 2.4, '#ffffff');
-    for (let i = 0; i < 5; i++) px(hx - 4.6 - i * 1.15, hy - 8.4 - i * .85, 9.6 - i * 1.2, 2.1, i % 2 ? '#b31b2e' : '#d62839');
-    px(hx - 11.6, hy - 13.4, 3.2, 3.2, '#ffffff'); // pompom
-  } else if (f.type === 'krampus') {
-    // chifres curvos em degraus
-    for (let i = 0; i < 6; i++) {
-      px(hx - 4.6 - Math.sin(i * .62) * 3.4, hy - 4.4 - i * 1.5, 2, 1.7, i % 2 ? '#c9b183' : '#e3d0a4');
-      px(hx + 3.4 + Math.sin(i * .62) * 3.2, hy - 4.8 - i * 1.5, 2, 1.7, i % 2 ? '#c9b183' : '#e3d0a4');
-    }
-    px(hx - 6.4, hy - 1.8, 2.4, 1.4, C.skinD); // orelha
-    px(hx + 2.6, hy - 2.4, 3.6, 1.1, C.hairD); // sobrancelha brava
-    px(hx + 3.6, hy - 1.2, 1.7, 1.5, '#ff3b30'); // olho vermelho
-    px(hx + 4.1, hy - .9, .7, .7, '#ffe08a');
-    px(hx + 3.4, hy + 1.6, 4.4, 2.4, C.skinD); // focinho
-    px(hx + 6.8, hy + 1.9, 1.2, 1, '#2b1e29'); // narina
-    px(hx + 3, hy + 4.2, 4.8, 1.1, '#3a1414'); // boca
-    px(hx + 3.8, hy + 5.2, 1.1, 2, '#ffffff'); // presa
-    px(hx + 6.4, hy + 5.2, 1.1, 1.6, '#ffffff');
-    if (f.state !== 'hit' && !ko) px(hx + 5.2, hy + 5.4 + Math.sin(t * 6) * .5, 1.7, 3.2, '#c94f7c'); // língua
-    for (let i = 0; i < 4; i++) px(hx - 3.4, hy + 3.6 + i * 1.5, 3.4 - i * .6, 1.5, C.hair); // barba escura
-  } else {
-    // focinho + sorriso malvado
-    px(hx + 2.8, hy + 1.2, 5, 3.4, C.skinD);
-    px(hx + 3, hy + 3.4, 4.8, 1.1, '#274d15');
-    px(hx + 3.6, hy + 4.4, 1.1, 1.8, '#ffffff');
-    px(hx + 6.2, hy + 4.4, 1.1, 1.8, '#ffffff');
-    px(hx + 6.9, hy + 1.6, 1.1, 1, '#274d15');
-    px(hx + 2.4, hy - 3.6, 4, 1.2, C.hairD); // sobrancelha
-    px(hx + 3.4, hy - 2.2, 2, 1.8, '#ffd94d'); // olho amarelo
-    px(hx + 4.1, hy - 1.9, .8, 1.2, '#1d2b12');
-    for (let i = 0; i < 5; i++) px(hx - 5.4, hy - 3.4 + i * 1.9, 1.9, 1.1, C.dark); // pelo espetado
-    // gorro torto roubado
-    px(hx - 5, hy - 6.2, 10.4, 2.2, '#ffffff');
-    for (let i = 0; i < 5; i++) px(hx - 3.8 + i * 1.5, hy - 8.2 - i * .8, 8.6 - i * 1.1, 2, i % 2 ? '#b31b2e' : '#d62839');
-    px(hx + 4.6, hy - 13, 3, 3, '#ffffff');
-  }
-  ctx.restore();
-}
-
+/* ---------------- desenho ---------------- */
 function pixelText(text, x, y, size, fill, align) {
-  ctx.save();
-  ctx.font = '900 ' + size + 'px "Courier New",monospace';
-  ctx.textAlign = align || 'center';
-  ctx.fillStyle = '#120e1e';
-  ctx.fillText(text, x + 3, y + 3);
-  ctx.fillStyle = fill;
-  ctx.fillText(text, x, y);
-  ctx.restore();
+  ctx.font = '900 ' + size + 'px "Courier New", monospace';
+  ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#160d08'; ctx.fillText(text, x + 4, y + 4);
+  ctx.fillStyle = fill; ctx.fillText(text, x, y);
 }
-function drawSpecialFx(sp) {
-  const t = sp.t / sp.dur;
-  const dir = sp.who.face;
-  if (t < .14) { ctx.fillStyle = `rgba(255,244,200,${.8 * (1 - t / .14)})`; ctx.fillRect(0, 0, W, H); }
-  // linhas de velocidade pixeladas
-  ctx.fillStyle = sp.who.type === 'santa' ? 'rgba(255,209,102,.5)' : (sp.who.type === 'krampus' ? 'rgba(255,93,93,.5)' : 'rgba(143,227,136,.5)');
-  for (let i = 0; i < 9; i++) {
-    const y = 70 + i * 48 + ((elapsed * 260 + i * 37) % 23);
-    const x = dir > 0 ? ((elapsed * 900 + i * 173) % (W + 240)) - 240 : W - ((elapsed * 900 + i * 173) % (W + 240)) + 60;
-    ctx.fillRect(x, y, 150, 7);
-  }
-  if (sp.who.type === 'santa') {
-    // trenó pixelado atravessando + presentes explosivos
-    const sx = dir > 0 ? -300 + t * (W + 620) : W + 300 - t * (W + 620);
-    const sy = 236 + Math.round(Math.sin(t * 12) * 3) * 5;
-    ctx.save(); ctx.translate(Math.round(sx / 5) * 5, sy); ctx.scale(dir, 1);
-    const P = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(x * 5, y * 5, w * 5, h * 5); };
-    for (let i = 0; i < 2; i++) { // renas
-      const rx = 24 + i * 15, ry = Math.round(Math.sin(t * 26 + i * 2)) * 1.4;
-      P(rx, ry, 11, 5, '#8a5a2b'); P(rx + 10, ry - 4, 5, 4, '#8a5a2b');
-      P(rx + 14.6, ry - 2.6, 1.6, 1.6, '#e63946');
-      P(rx + 9, ry - 8, 1.4, 4.4, '#d9c8a3'); P(rx + 6.6, ry - 7, 2.8, 1.2, '#d9c8a3');
-      const gl = Math.sin(t * 30 + i * 2) * 2.4;
-      P(rx + 7 + gl, ry + 5, 1.8, 5, '#6e4520'); P(rx + 1 - gl, ry + 5, 1.8, 5, '#6e4520');
-    }
-    P(12, 1, 12, 1, '#ffd166');
-    P(-16, 2, 26, 5, '#b31b2e'); P(-18, -2, 5, 5, '#b31b2e'); P(8, -1, 4, 4, '#8f1424');
-    P(-19, 8, 34, 1.4, '#ffd166');
-    P(-11, -6, 9, 8, '#8a5a2b'); P(-8, -10, 4, 4, '#2a9d8f'); P(-6.6, -10, 1.2, 4, '#ffd166');
-    ctx.restore();
-    if (t > .34) for (let i = 0; i < 9; i++) {
-      const gt = Math.min(1, (t - .34) * 2.4 - i * .045);
-      if (gt <= 0) continue;
-      const gx = Math.round((sp.foe.x + Math.sin(i * 2.7) * 78) / 6) * 6;
-      const gy = Math.round((-30 + gt * (sp.foe.y - 40)) / 6) * 6;
-      ctx.fillStyle = ['#e63946', '#2a9d8f', '#f4a261', '#9b5de5'][i % 4];
-      ctx.fillRect(gx - 15, gy - 15, 30, 30);
-      ctx.fillStyle = '#ffd166'; ctx.fillRect(gx - 3, gy - 15, 6, 30); ctx.fillRect(gx - 15, gy - 3, 30, 6);
-    }
+function drawProjectile(pr) {
+  ctx.save(); ctx.translate(pr.x, pr.y);
+  const glow = pr.kind === 'gift' ? '#ffd166' : pr.kind === 'snowball' ? '#b8e986' : '#ff9f43';
+  ctx.globalAlpha = .35; pxCircle(0, 0, 26, glow); ctx.globalAlpha = 1;
+  if (pr.kind === 'gift') {
+    pxRect(-15, -13, 30, 27, '#d92b3a'); pxRect(-3, -13, 7, 27, '#ffd166'); pxRect(-15, -3, 30, 7, '#ffd166');
+    pxRect(-10, -21, 8, 9, '#ffd166'); pxRect(3, -21, 8, 9, '#ffd166');
+  } else if (pr.kind === 'snowball') {
+    pxCircle(0, 0, 16, '#eaffea'); pxCircle(-5, -5, 9, '#ffffff');
+    pxRect(4, 2, 6, 6, '#7ec850'); pxRect(-11, 6, 5, 5, '#b8e986');
   } else {
-    // projéteis pixelados com rastro
-    for (let i = 0; i < 12; i++) {
-      const pt = Math.max(0, Math.min(1, t * 1.7 - i * .055));
-      if (pt <= 0) continue;
-      const px2 = sp.who.x + (sp.foe.x - sp.who.x) * pt;
-      const py = sp.who.y - 120 + Math.sin(pt * 9 + i * 1.8) * 54 + (i % 3 - 1) * 36;
-      for (let s2 = 3; s2 >= 0; s2--) {
-        const bx = Math.round((px2 - dir * s2 * 17) / 6) * 6, by = Math.round(py / 6) * 6;
-        const sz = 26 - s2 * 5 - i * .5;
-        ctx.fillStyle = s2 === 0
-          ? (sp.who.type === 'krampus' ? '#ff7b3d' : '#79b34d')
-          : 'rgba(255,160,80,.4)';
-        ctx.fillRect(bx - sz / 2, by - sz / 2, sz, sz);
-      }
-      ctx.fillStyle = sp.who.type === 'krampus' ? '#ffe08a' : '#d9f2c0';
-      ctx.fillRect(Math.round(px2 / 6) * 6 - 6, Math.round(py / 6) * 6 - 6, 12, 12);
+    pxCircle(0, 0, 16, '#ff5d2b'); pxCircle(-4, -4, 10, '#ff9f43'); pxCircle(2, 2, 6, '#ffd166');
+  }
+  /* rastro */
+  for (let i = 1; i <= 4; i++) { ctx.globalAlpha = .3 - i * .06; pxCircle(-Math.sign(pr.vx) * i * 17, (i % 2 ? -4 : 4), 11 - i * 2, glow); }
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+function drawSleigh(sp) {
+  const dir = sp.owner.face;
+  ctx.save(); ctx.translate(sp.x, FLOOR - 118); ctx.scale(dir, 1);
+  /* renas pixeladas */
+  for (let r = 0; r < 2; r++) {
+    const ox = 96 + r * 64, oy = r * 26 - 8, gallop = Math.sin(elapsed * 22 + r * 2) * 9;
+    limb([ox - 26, oy], [ox + 22, oy - 4], 17, '#8a5a3b', '#160d08');
+    limb([ox + 20, oy - 6], [ox + 42, oy - 26], 13, '#8a5a3b', '#160d08');
+    pxCircle(ox + 48, oy - 30, 11, '#96602e');
+    pxCircle(ox + 58, oy - 27, 5, r === 0 ? '#ff2b2b' : '#3a2418');   // nariz vermelho da líder
+    limb([ox + 42, oy - 38], [ox + 30, oy - 58], 6, '#e8dcc4', '#160d08');
+    limb([ox + 30, oy - 50], [ox + 18, oy - 56], 5, '#e8dcc4', '#160d08');
+    limb([ox - 18, oy + 8], [ox - 30, oy + 30 + gallop], 9, '#7a4a21', '#160d08');
+    limb([ox + 16, oy + 8], [ox + 30, oy + 30 - gallop], 9, '#7a4a21', '#160d08');
+    pxRect(ox - 12, oy - 16, 26, 9, '#d92b3a');                        // arreio
+    pxCircle(ox, oy - 4, 5, '#ffd166');
+  }
+  /* trenó */
+  pxRect(-86, -6, 118, 20, '#b31b2e'); pxRect(-86, -18, 20, 16, '#d92b3a');
+  pxRect(-92, 16, 140, 7, '#ffd166'); pxRect(38, 8, 26, 12, '#ffd166');
+  pxRect(-70, -34, 34, 28, '#7a4a21');                                 // saco
+  pxCircle(-52, -36, 15, '#96602e');
+  pxRect(-34, -30, 16, 16, '#5dc9ff'); pxRect(-16, -26, 13, 13, '#7dff8a');
+  /* presentes explosivos caindo */
+  for (let i = 0; i < 5; i++) {
+    const gx = -40 + i * 34, gy = 34 + ((elapsed * 260 + i * 47) % 74);
+    pxRect(gx, gy, 15, 15, ['#d92b3a','#2a9d8f','#7b2ff7','#f4842c','#5dc9ff'][i]);
+    pxRect(gx + 5, gy, 5, 15, '#ffd166');
+  }
+  ctx.restore();
+}
+function drawHud() {
+  const f = fight;
+  function hpBar(g, x, flip) {
+    const w = 368, h = 24;
+    ctx.save(); ctx.translate(x, 26); if (flip) ctx.scale(-1, 1);
+    ctx.fillStyle = '#160d08'; ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(w, 0); ctx.lineTo(w - 16, h); ctx.lineTo(-8, h); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#5c1020'; ctx.fillRect(4, 4, w - 12, h - 8);
+    const pct = clamp(g.hp / 100, 0, 1);
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, '#ffe14d'); grad.addColorStop(1, '#ffb84d');
+    ctx.fillStyle = pct > .28 ? grad : '#ff2b2b';
+    ctx.fillRect(4, 4, (w - 12) * pct, h - 8);
+    ctx.restore();
+    pixelText(CHARS[g.type].name, flip ? x - 6 : x + 6, 66, 19, '#ffffff', flip ? 'right' : 'left');
+    for (let i = 0; i < 2; i++) {
+      const cx = flip ? x - 18 - i * 26 : x + 18 + i * 26;
+      pxCircle(cx, 88, 8, i < g.wins ? '#ffd166' : 'rgba(255,255,255,.25)');
     }
+  }
+  hpBar(f.p, 34, false); hpBar(f.e, W - 34, true);
+  pixelText(String(Math.ceil(f.timer)).padStart(2, '0'), W / 2, 40, 42, f.timer <= 10 ? '#ff5d5d' : '#ffffff');
+  /* barras de especial */
+  function meter(g, x, flip) {
+    const w = 300;
+    ctx.save(); ctx.translate(x, H - 34); if (flip) ctx.scale(-1, 1);
+    ctx.fillStyle = 'rgba(10,10,20,.8)'; ctx.fillRect(0, 0, w, 16);
+    const pct = g.meter / 100, full = g.meter >= 100;
+    ctx.fillStyle = full && Math.sin(elapsed * 14) > 0 ? '#ffffff' : '#ffd166';
+    ctx.fillRect(2, 2, (w - 4) * pct, 12);
+    ctx.fillStyle = '#160d08';
+    for (let i = 1; i < 4; i++) ctx.fillRect(w * i / 4, 0, 3, 16);
+    ctx.restore();
+    pixelText(full ? '★ ESPECIAL PRONTO!' : 'ESPECIAL', flip ? x - 4 : x + 4, H - 48, 14, full ? '#ffd166' : 'rgba(255,255,255,.75)', flip ? 'right' : 'left');
+  }
+  meter(f.p, 30, false); meter(f.e, W - 30, true);
+  /* contador de combo */
+  for (const g of [f.p, f.e]) {
+    if (g.combo >= 2 && g.comboT > 0) {
+      const x = g.isPlayer ? 120 : W - 120;
+      pixelText(g.combo + ' HITS!', x, 150, 34, '#ffd166');
+      if (g.combo >= 4) pixelText('COMBO NATALINO! 🎄', x, 186, 17, '#7dff8a');
+    }
+  }
+  if (f.announceT > 0 && f.announce) {
+    const big = f.announce === 'K.O.!' ? 118 : 76;
+    const pop = 1 + Math.max(0, f.announceT - 1.9) * .8;
+    ctx.save(); ctx.translate(W / 2, H / 2 - 60); ctx.scale(pop, pop);
+    pixelText(f.announce, 0, 0, big, f.announce === 'FIGHT!' ? '#7dff8a' : '#ffd166');
+    ctx.restore();
   }
 }
-function drawFightHud() {
-  const p = fight.p, e = fight.e;
-  const barW = 378, barH = 26, y = 24;
-  function hpBar(f, x, flip) {
-    ctx.save(); ctx.translate(x, y); if (flip) ctx.scale(-1, 1);
-    // moldura inclinada estilo SF
-    ctx.fillStyle = '#120e1e';
-    ctx.beginPath(); ctx.moveTo(-4, -4); ctx.lineTo(barW + 4, -4); ctx.lineTo(barW - 16, barH + 4); ctx.lineTo(-4, barH + 4); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#f4f6ff';
-    ctx.beginPath(); ctx.moveTo(-1, -1); ctx.lineTo(barW + 1, -1); ctx.lineTo(barW - 17, barH + 1); ctx.lineTo(-1, barH + 1); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#c81e2e'; // fundo = dano
-    ctx.beginPath(); ctx.moveTo(2, 2); ctx.lineTo(barW - 2, 2); ctx.lineTo(barW - 20, barH - 2); ctx.lineTo(2, barH - 2); ctx.closePath(); ctx.fill();
-    const pct = Math.max(0, f.hp / 100);
-    if (pct > 0) {
-      ctx.fillStyle = '#ffd81e'; // vida amarela SF
-      const fw = (barW - 24) * pct;
-      ctx.beginPath(); ctx.moveTo(2, 2); ctx.lineTo(2 + fw, 2); ctx.lineTo(2 + fw - 15, barH - 2); ctx.lineTo(2, barH - 2); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#fff3a0'; ctx.fillRect(2, 2, fw, 6);
-      ctx.fillStyle = '#e8a812'; ctx.fillRect(2, barH - 8, fw - 10, 6);
-    }
-    ctx.restore();
-    pixelText(fighterName(f), flip ? x : x + 2, y + barH + 24, 21, '#ffffff', flip ? 'right' : 'left');
-    for (let i = 0; i < 2; i++) { // rounds vencidos
-      const px2 = flip ? x - 20 - i * 28 : x + 4 + i * 28;
-      ctx.fillStyle = '#120e1e'; ctx.fillRect(px2 - 2, y + barH + 32, 20, 20);
-      ctx.fillStyle = f.wins > i ? '#ffd166' : 'rgba(255,255,255,.28)';
-      ctx.fillRect(px2, y + barH + 34, 16, 16);
-      if (f.wins > i) { ctx.fillStyle = '#fff3c4'; ctx.fillRect(px2 + 3, y + barH + 37, 5, 5); }
-    }
-  }
-  hpBar(p, 24, false);
-  hpBar(e, W - 24, true);
-  // timer central
-  ctx.fillStyle = '#120e1e'; ctx.fillRect(W / 2 - 42, 14, 84, 62);
-  ctx.fillStyle = '#f4f6ff'; ctx.fillRect(W / 2 - 38, 18, 76, 54);
-  ctx.fillStyle = '#1a1440'; ctx.fillRect(W / 2 - 34, 22, 68, 46);
-  pixelText(String(Math.max(0, Math.ceil(fight.timer))),
-    W / 2, 60, 42, fight.timer <= 10 && fight.phase === 'fight' ? '#ff5d5d' : '#ffd81e');
-  // barra de especial segmentada
-  function meterBar(f, x, flip) {
-    const mw = 312, my = H - 34, seg = 10;
-    ctx.save(); ctx.translate(x, my); if (flip) ctx.scale(-1, 1);
-    ctx.fillStyle = '#120e1e'; ctx.fillRect(-3, -3, mw + 6, 24);
-    ctx.fillStyle = '#241a4d'; ctx.fillRect(0, 0, mw, 18);
-    const filled = Math.round(f.meter / 100 * seg);
-    for (let i = 0; i < seg; i++) {
-      if (i >= filled) break;
-      ctx.fillStyle = f.meter >= 100
-        ? (Math.sin(elapsed * 14) > 0 ? '#ffd166' : '#fff3c4')
-        : (i < 5 ? '#3d9bdc' : '#7b2ff7');
-      ctx.fillRect(3 + i * (mw / seg), 3, mw / seg - 5, 12);
-    }
-    ctx.restore();
-    pixelText(f.meter >= 100 ? (f.isPlayer ? 'SUPER PRONTO! A+S+Z+X' : 'SUPER PRONTO!') : 'SUPER',
-      flip ? x : x + 2, my - 9, 16, f.meter >= 100 ? '#ffd166' : '#cfd8ff', flip ? 'right' : 'left');
-  }
-  meterBar(p, 24, false);
-  meterBar(e, W - 24, true);
-  // anúncio ROUND / FIGHT / K.O. gigante pixelado
-  if (fight.announce) {
-    const clean = fight.announce.replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF]/gu, '').trim() || fight.announce;
-    const isKo = clean.includes('K.O');
-    const pop = fight.phase === 'intro' ? 1 + Math.max(0, .4 - fight.phaseT * .8) : 1;
-    ctx.save();
-    ctx.translate(W / 2, H / 2 - 40); ctx.scale(pop, pop);
-    ctx.font = '900 ' + (isKo ? 118 : 76) + 'px "Courier New",monospace';
-    const tw = ctx.measureText(clean).width;
-    if (tw > W - 60) ctx.scale((W - 60) / tw, (W - 60) / tw);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#120e1e'; ctx.fillText(clean, 6, 6);
-    ctx.fillStyle = '#c81e2e'; ctx.fillText(clean, 3, 3);
-    ctx.fillStyle = isKo ? '#ffdf3d' : '#ffffff'; ctx.fillText(clean, 0, 0);
-    ctx.restore();
-  }
-  if (fight.sub && fight.subT > 0) {
-    ctx.save(); ctx.globalAlpha = Math.min(1, fight.subT);
-    pixelText(fight.sub.replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF]/gu, '').trim(), W / 2, H / 2 + 26, 26, '#ffffff');
-    ctx.restore();
-  }
-  const comboF = fight.p.combo >= 2 ? fight.p : (fight.e.combo >= 2 ? fight.e : null);
-  if (comboF && fight.phase === 'fight') {
-    pixelText(comboF.combo + ' HITS!', comboF.isPlayer ? 36 : W - 36, 168, 34, '#ffd166',
-      comboF.isPlayer ? 'left' : 'right');
-  }
-}
-function drawFight() {
-  if (!pixelBg) pixelBg = makePixelBg();
+function drawScene() {
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  if (shake > 0) ctx.translate(Math.round((Math.random() - .5) * shake / 3) * 3, Math.round((Math.random() - .5) * shake / 3) * 3);
-  // parallax leve conforme o centro da luta
-  const cam = Math.max(-26, Math.min(26, ((fight.p.x + fight.e.x) / 2 - W / 2) * .07));
-  ctx.drawImage(pixelBg, -80 - cam, 0, 1120, 540);
-  // pinheiros da frente (parallax maior)
-  ctx.fillStyle = '#0d3a20';
-  [[-cam * 1.8 - 6], [W - 54 - cam * 1.8]].forEach(([tx]) => {
-    for (let i = 0; i < 5; i++) {
-      const w = 74 - i * 13, y = ARENA_FLOOR + 16 - i * 34;
-      ctx.fillRect(tx + (74 - w) / 2, y - 34, w, 36);
-      ctx.fillStyle = '#eef3ff'; ctx.fillRect(tx + (74 - w) / 2, y - 34, w, 5);
-      ctx.fillStyle = '#0d3a20';
+  if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
+  const camX = fight ? fight.camX : Math.sin(elapsed * .3) * 12;
+  ctx.drawImage(bgCanvas, -40 - camX * .5, 0, W + 80, H);
+  /* estrelas cintilando + neve quadradinha */
+  for (const s of stars) if (Math.sin(elapsed * 3 + s.tw) > .2) { ctx.fillStyle = '#ffffff'; ctx.fillRect(s.x, s.y, 3, 3); }
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  for (const f of snow) ctx.fillRect(f.x + Math.sin(elapsed * 2 + f.ph) * 8, f.y, 4, 4);
+  if (fight && state !== 'menu') {
+    for (const g of [fight.p, fight.e]) {   // sombras
+      const hgt = clamp(1 - (FLOOR - g.y) / 340, .3, 1);
+      ctx.fillStyle = 'rgba(20,30,70,.35)';
+      ctx.beginPath(); ctx.ellipse(g.x, FLOOR + 12, 52 * hgt, 10 * hgt, 0, 0, 6.29); ctx.fill();
     }
-    ctx.fillStyle = '#ffd166'; ctx.fillRect(tx + 32, ARENA_FLOOR - 172, 9, 9);
-    ctx.fillStyle = '#0d3a20';
-  });
-  const order = fight.p.state === 'hit' ? [fight.p, fight.e] : [fight.e, fight.p];
-  order.forEach(drawPixelFighter);
-  if (fight.special) drawSpecialFx(fight.special);
-  // partículas quadradas (impacto pixelado)
-  for (const p of particles) {
-    ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
-    ctx.fillStyle = p.color;
-    const s = p.life > .5 ? 9 : 6;
-    ctx.fillRect(Math.round(p.x / 3) * 3 - s / 2, Math.round(p.y / 3) * 3 - s / 2, s, s);
+    if (fight.specFx) drawSleigh(fight.specFx);
+    /* desenha quem está atrás primeiro */
+    const order = fight.p.y > fight.e.y ? [fight.e, fight.p] : [fight.p, fight.e];
+    for (const g of order) drawFighter(g, currentPose(g));
+    for (const pr of fight.projectiles) drawProjectile(pr);
+  } else {
+    /* menu: os dois encarando */
+    const demo1 = { type: 'santa', x: 250, y: FLOOR, face: 1, flashT: 0, blocking: false, state: 'idle', spinning: false };
+    const demo2 = { type: villainType, x: W - 250, y: FLOOR, face: -1, flashT: 0, blocking: false, state: 'idle', spinning: false };
+    drawFighter(demo1, animPose([[0,'idle0'],[.5,'idle2'],[1,'idle0']], (elapsed * .9) % 1));
+    drawFighter(demo2, animPose([[0,'idle2'],[.5,'idle0'],[1,'idle2']], (elapsed * .9) % 1));
   }
-  ctx.globalAlpha = 1;
-  // neve quadradinha
-  ctx.fillStyle = '#ffffff';
-  for (const fl of snow) {
-    ctx.globalAlpha = .45 + fl.r * .16;
-    const s = fl.r > 2.4 ? 5 : 3;
-    ctx.fillRect(Math.round(fl.x / 3) * 3, Math.round(fl.y / 3) * 3, s, s);
-  }
+  for (const p of particles) { ctx.globalAlpha = clamp(p.life * 2.4, 0, 1); pxRect(p.x, p.y, p.sz, p.sz, p.c); }
   ctx.globalAlpha = 1;
   ctx.restore();
-  ctx.imageSmoothingEnabled = true;
-  drawFightHud();
+  if (flashA > 0) { ctx.fillStyle = 'rgba(255,240,200,' + flashA + ')'; ctx.fillRect(0, 0, W, H); }
+  if (fight && state !== 'menu') drawHud();
 }
 
-
-/* ---------- loop ---------- */
+/* ---------------- loop ---------------- */
 let last = performance.now();
 function loop(now) {
-  const dt = Math.min(.033, (now - last) / 1000);
-  last = now;
-  if (state === 'fight' && fight) { updateFight(dt); drawFight(); }
-  else { update(dt); draw(); }
   requestAnimationFrame(loop);
+  let dt = Math.min(.033, (now - last) / 1000); last = now;
+  elapsed += dt;
+  shake = Math.max(0, shake - dt * 26);
+  flashA = Math.max(0, flashA - dt * 2.4);
+  for (const f of snow) { f.y += f.s * 46 * dt; if (f.y > H) { f.y = -6; f.x = Math.random() * W; } }
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 520 * dt; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+  if (hitstop > 0) { hitstop -= dt; drawScene(); return; }
+  if (state === 'fight' && fight) updateFight(dt);
+  drawScene();
 }
 requestAnimationFrame(loop);
-
-/* gancho de teste (Playwright) */
-window.__game = {
-  get state() { return state; },
-  get score() { return score; },
-  get lives() { return lives; },
-  get level() { return level; },
-  get villainType() { return villainType; },
-  santa, villain, houses: () => houses,
-  start: startGame, throwGift,
-  startFight, get fight() { return fight; },
-  fightAttack: k => doAttack(fight && fight.p, k),
-  fightSpecial: () => trySpecial(fight && fight.p),
-  setMeter: v => { if (fight) fight.p.meter = v; },
-  setEnemyHp: v => { if (fight) fight.e.hp = v; },
-  setTime: s => { timeLeft = s; }
-};
+/* exposto p/ QA automatizado */
+window.__game = { get fight() { return fight; }, get state() { return state; }, startFight, pressAttack, trySpecial, POSES, ATTACKS };
