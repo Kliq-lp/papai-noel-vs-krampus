@@ -19,8 +19,9 @@ html,body{height:100%;background:#070d24;font-family:'Segoe UI',system-ui,-apple
 .villain small{display:block;font-size:12px;opacity:.75}
 .villain:hover{transform:translateY(-2px)}
 .villain.selected{border-color:#ffd782;background:rgba(60,30,10,.9);box-shadow:0 0 0 3px rgba(255,215,130,.35),0 12px 30px rgba(0,0,0,.5)}
-.modes{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
-#playBtn,#againBtn,#fightBtn,#menuBtn{background:linear-gradient(180deg,#e63946,#b31b2e);color:#fff;border:0;border-bottom:5px solid #7a1020;border-radius:999px;padding:16px 40px;font-size:clamp(18px,3.2vw,25px);font-weight:900;letter-spacing:.05em;cursor:pointer;font-family:inherit;box-shadow:0 14px 34px rgba(230,57,70,.4);transition:.15s}
+.modes{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;align-items:stretch;width:min(680px,94vw)}
+#playBtn,#againBtn,#fightBtn,#menuBtn{flex:1 1 260px;max-width:330px;min-height:68px;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#e63946,#b31b2e);color:#fff;border:0;border-bottom:5px solid #7a1020;border-radius:999px;padding:16px 28px;font-size:clamp(18px,3.2vw,25px);font-weight:900;letter-spacing:.05em;cursor:pointer;font-family:inherit;box-shadow:0 14px 34px rgba(230,57,70,.4);transition:.15s;text-align:center}
+@media (max-width:620px){.modes{flex-direction:column;align-items:center}#playBtn,#fightBtn,#againBtn,#menuBtn{width:min(340px,92vw);flex:none;height:68px;min-height:68px}}
 #fightBtn{background:linear-gradient(180deg,#7b2ff7,#4a148c);border-bottom-color:#2a0a52;box-shadow:0 14px 34px rgba(123,47,247,.45)}
 #menuBtn{background:linear-gradient(180deg,#2a9d8f,#1d6f64);border-bottom-color:#12473f;box-shadow:0 14px 34px rgba(42,157,143,.4)}
 #playBtn:hover,#againBtn:hover,#fightBtn:hover,#menuBtn:hover{transform:scale(1.05)}
@@ -36,7 +37,7 @@ html,body{height:100%;background:#070d24;font-family:'Segoe UI',system-ui,-apple
 #fightControls .fc-atk.strong{width:66px;height:66px}
 #specialBtn{background:linear-gradient(180deg,#ffd166,#f4842c)!important;color:#5a2d00!important;border-color:#fff3c4!important;width:72px!important;height:72px!important;font-size:26px!important;animation:specialPulse .55s infinite alternate}
 @keyframes specialPulse{from{box-shadow:0 0 6px rgba(255,209,102,.5)}to{box-shadow:0 0 26px rgba(255,209,102,1);transform:scale(1.06)}}
-@media (pointer:fine) and (min-width:900px){#fightControls{opacity:.55}}
+@media (pointer:fine) and (min-width:900px){#fightControls{display:none!important}}
 .controls{font-size:clamp(12px,2.2vw,15px);line-height:1.7;opacity:.92;text-shadow:0 2px 8px rgba(0,0,0,.9)}
 .record{color:#ffd782;font-weight:700}
 .final{font-size:clamp(19px,3.6vw,28px)}
