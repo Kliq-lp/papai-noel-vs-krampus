@@ -1,20 +1,20 @@
-PAPAI NOEL vs KRAMPUS 🎅👹
-Jogo natalino web — HTML/CSS/JS, sem dependências.
+PAPAI NOEL vs O VERDE / KRAMPUS — Luta de Natal (pixel art)
+=============================================================
+Jogo de luta 2D estilo arcade clássico: Papai Noel contra O Verde
+(vilão verde peludo de gorro roubado) ou o Krampus. Sprites originais em pixel art estilo CPS-1: tela lógica 384x224,
+tiles 16x16, lutadores ~72x85px, paleta de 16 cores por personagem
+e cabeças desenhadas pixel a pixel em matrizes. Muitos quadros por ação.
 
 COMO JOGAR
-- Você é o Papai Noel na noite de Natal (90 segundos).
-- Voe pela vila nevada e arremesse presentes nas chaminés acesas (seta ⬇️ brilhando).
-- Cada presente entregue: +1 ponto e +2 segundos. Completar todas as chaminés sobe o nível (+12s).
-- Fuja do vilão: se ele te pegar, perde 1 vida (você tem 3). Ele fica mais rápido a cada nível!
+- Melhor de 3 rounds, 99 segundos por round.
+- PC: setas mover/pular/agachar; segurar pra trás defende.
+  A = soco fraco | S = soco forte | Z = chute fraco | X = chute forte
+  ↓→ + A = presente de energia (projétil) | ↓→ + Z = chute giratório
+  (atalhos: F = projétil, G = giro)
+  Combo: A A S · agachado ↓+Z (rasteira) · no pulo X (aéreo)
+  Barra de especial cheia: A+S+Z+X juntos = Trenó de Guerra!
+- Celular: botões na tela (mover, pular, agachar, defender,
+  A S Z X, 🎁 projétil, 🌀 giro e ★ especial quando a barra enche).
 
-VILÕES (seletor na tela inicial)
-- 👹 KRAMPUS: rápido, dá investidas quando chega perto.
-- 💚 O VERDE NATALINO: peludo de gorro, sorrateiro — aproxima devagar e dá o bote de perto.
-
-CONTROLES
-- PC: Setas ou WASD para mover/voar · ESPAÇO arremessa presente · Enter começa.
-- Celular: arraste o dedo para mover · botão 🎁 arremessa.
-- Botão 🔔 liga/desliga o som. Recorde salvo no navegador.
-
-PUBLICAR
-Suba os 4 arquivos (index.html, style.css, script.js, favicon.svg) na raiz de um repositório e ative o GitHub Pages (main / root).
+Arquivos planos (index.html, style.css, script.js, favicon.svg):
+é só subir na raiz do GitHub Pages.
