@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Papai Noel vs Krampus 🎅👹</title>
+<meta name="description" content="Jogo natalino: entregue presentes nas chaminés e fuja do Krampus (ou do Verde Natalino)!">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="wrap">
+  <canvas id="game" width="960" height="540" aria-label="Jogo Papai Noel versus Krampus"></canvas>
+
+  <div id="hud" class="hidden">
+    <div class="hud-box">🎁 <span id="score">0</span></div>
+    <div class="hud-box">🌙 <span id="timer">90</span>s</div>
+    <div class="hud-box">❤️ <span id="lives">3</span></div>
+    <div class="hud-box">⭐ Nv <span id="level">1</span></div>
+    <button id="muteBtn" type="button" aria-label="Som ligado ou desligado">🔔</button>
+  </div>
+
+  <section id="menu" class="panel">
+    <h1>🎅 PAPAI NOEL<br><span>vs</span> KRAMPUS 👹</h1>
+    <p class="sub">É noite de Natal! Entregue presentes nas <b>chaminés acesas</b> 🎁<br>e fuja do vilão que quer roubar tudo!</p>
+
+    <p class="label">Escolha o vilão:</p>
+    <div class="villains">
+      <button type="button" class="villain selected" data-villain="krampus">👹<br><b>KRAMPUS</b><small>rápido e assustador</small></button>
+      <button type="button" class="villain" data-villain="verde">💚<br><b>O VERDE NATALINO</b><small>peludo e sorrateiro</small></button>
+    </div>
+
+    <button id="playBtn" type="button">▶ JOGAR</button>
+    <p class="controls">⌨️ Setas / WASD mover &nbsp;·&nbsp; ↑ voar &nbsp;·&nbsp; ESPAÇO arremessar presente<br>📱 Arraste o dedo pra mover &nbsp;·&nbsp; toque no botão 🎁 pra arremessar</p>
+    <p class="record">🏆 Recorde: <span id="record">0</span> presentes</p>
+  </section>
+
+  <section id="gameover" class="panel hidden">
+    <h1 id="goTitle">🌅 O sol nasceu!</h1>
+    <p class="sub" id="goText">A noite de Natal acabou.</p>
+    <p class="final">🎁 Presentes entregues: <b id="finalScore">0</b></p>
+    <p class="record">🏆 Recorde: <span id="finalRecord">0</span></p>
+    <button id="againBtn" type="button">↻ JOGAR DE NOVO</button>
+  </section>
+
+  <button id="throwBtn" class="hidden" type="button" aria-label="Arremessar presente">🎁</button>
+</main>
+<script src="script.js"></script>
+</body>
+</html>
