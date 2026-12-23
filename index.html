@@ -6,7 +6,7 @@
 <title>Papai Noel vs O Verde — Luta de Natal 🎅🥊</title>
 <meta name="description" content="Jogo de luta pixel art natalino: Papai Noel contra O Verde (ou o Krampus), com combos, projétil, chute giratório e especial!">
 <link rel="icon" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <main id="wrap">
@@ -65,7 +65,7 @@
     </div>
   </div>
 </main>
-<script src="script.js?v=5"></script>
+<script src="script.js?v=6"></script>
 <script>
 /* Anti-cache: se o navegador pegou HTML novo com script antigo em cache
    (o bug do botão LUTAR que "não acontece nada"), recarrega uma vez
@@ -76,7 +76,7 @@
       if (sessionStorage.getItem('pnvk-bust') === '5') return;
       sessionStorage.setItem('pnvk-bust', '5');
     } catch (e) {}
-    location.replace(location.pathname + '?v=5-' + Date.now());
+    location.replace(location.pathname + '?v=6-' + Date.now());
   }
   if (!window.__game) bust();
   var btn = document.getElementById('fightBtn');

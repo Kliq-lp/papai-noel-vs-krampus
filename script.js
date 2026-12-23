@@ -259,7 +259,84 @@ function fist(ha, ch, pal, flash, type) {
   R(ha[0] + 1, ha[1] - 1, 1, 3, flash ? '#fff' : pal[ch.trimD]);
   if (type !== 'santa') for (let i = 0; i < 3; i++) R(ha[0] + 4, ha[1] - 3 + i * 3, 3, 1, flash ? '#fff' : pal.W); // garras
 }
+
+/* =====================================================================
+   FOLHAS DE SPRITES originais (noel.png / verde.png)
+   Grade 6x4, quadros de 128px, desenhados a ~100px na tela 384x224
+   (personagem ~72x90px). Arte gerada e recortada para este jogo.
+   Quadros: 0 idle, 1 idle2, 2-3 andar, 4 agachar, 5 pulo, 6 jab,
+   7 soco forte, 8 chute baixo, 9 chute alto, 10 rasteira, 11 chute aéreo,
+   12 giro, 13 projétil, 14 defesa, 15 apanhar, 16 lançado, 17 K.O.,
+   18 levantar, 19-20 vitória, 21 especial, 22 provocação, 23 idle
+   ===================================================================== */
+const SPRITES = {};
+for (const [type, file] of [['santa', 'noel.png'], ['verde', 'verde.png']]) {
+  const img = new Image();
+  const entry = { img, ready: false, flash: null };
+  img.onload = () => {
+    entry.ready = true;
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
+    entry.flash = c;
+  };
+  img.src = file + '?v=6';
+  SPRITES[type] = entry;
+}
+const ATK_FRAME = { jab: 6, strong: 7, lkick: 8, hkick: 9, crPunch: 6, crKick: 10,
+  airPunch: 6, airKick: 11, proj: 13, spin: 12 };
+function spriteFrame(f) {
+  const t = (f.animT !== undefined ? f.animT : elapsed) + (f.face < 0 ? .37 : 0);
+  switch (f.state) {
+    case 'attack': {
+      const atk = ATTACKS[f.attack], p = clamp(f.atkT / atk.dur, 0, 1);
+      const hitStart = atk.hit ? atk.hit[0] : .36;
+      if (f.attack === 'spin') return 12;
+      if (p < hitStart) return atk.crouch ? 4 : (atk.air ? 5 : 1);
+      if (p > .86 && !atk.air) return atk.crouch ? 4 : 0;
+      return ATK_FRAME[f.attack];
+    }
+    case 'special': return 21;
+    case 'hurt': return f.grounded ? 15 : 16;
+    case 'down': case 'ko': return f.grounded ? 17 : 16;
+    case 'getup': return 18;
+    case 'win': return Math.floor(t * 2.2) % 2 ? 20 : 19;
+    case 'jump': return 5;
+    case 'crouch': return f.blocking ? 14 : 4;
+    case 'walk': return Math.floor(t * 7) % 2 ? 3 : 2;
+    default:
+      if (f.blocking) return 14;
+      if (f.landT > 0) return 4;
+      return Math.floor(t * 2.4) % 2 ? 1 : 0;
+  }
+}
+function drawSpriteFighter(f) {
+  const entry = SPRITES[f.type];
+  if (!entry || !entry.ready) return false;
+  const frame = spriteFrame(f);
+  const sx = (frame % 6) * 128, sy = Math.floor(frame / 6) * 128;
+  const S = 100;
+  ctx.save();
+  ctx.translate(Math.round(f.x), Math.round(f.y));
+  ctx.scale(f.face, 1);
+  if (f.spinning) { ctx.translate(0, -42); ctx.rotate(f.spinAngle); ctx.translate(0, 42); }
+  const src = (f.flashT > 0 && entry.flash) ? entry.flash : entry.img;
+  ctx.drawImage(src, sx, sy, 128, 128, -S / 2, -S * .97, S, S);
+  ctx.restore();
+  if (f.blocking && f.state !== 'hurt') {
+    ctx.save(); ctx.translate(Math.round(f.x), Math.round(f.y)); ctx.scale(f.face, 1);
+    ctx.globalAlpha = .35; disc(20, -48, 18, '#5dc9ff');
+    ctx.globalAlpha = .7; disc(24, -48, 12, '#bfe9ff');
+    ctx.globalAlpha = 1; R(32, -58, 2, 20, '#ffffff');
+    ctx.restore();
+  }
+  return true;
+}
+
 function drawFighter(f, pose) {
+  if (drawSpriteFighter(f)) return;  // Noel/Verde: folha de sprites; Krampus: procedural
   const ch = CHARS[f.type], pal = ch.pal;
   const flash = f.flashT > 0;
   const C = k => flash ? '#ffffff' : pal[ch[k]];
@@ -338,13 +415,13 @@ function drawFighter(f, pose) {
 
 /* ---------------- ataques ---------------- */
 const ATTACKS = {
-  jab:      { dur:.30, dmg:4,  hit:[.34,.55], box:[14,-62,26,15], push:38, stun:.24, cancel:true,
+  jab:      { dur:.30, dmg:4,  hit:[.34,.55], box:[14,-62,33,15], push:38, stun:.24, cancel:true,
               frames:[[0,'idle0'],[.3,'jabWind'],[.45,'jabHit'],[.62,'jabHit'],[.8,'jabRec'],[1,'idle0']] },
-  strong:   { dur:.46, dmg:8,  hit:[.42,.62], box:[15,-65,29,16], push:88, stun:.38, launch:55,
+  strong:   { dur:.46, dmg:8,  hit:[.42,.62], box:[15,-65,35,16], push:88, stun:.38, launch:55,
               frames:[[0,'idle0'],[.34,'strWind'],[.52,'strHit'],[.68,'strHit'],[.85,'strRec'],[1,'idle0']] },
-  lkick:    { dur:.36, dmg:5,  hit:[.4,.6],  box:[15,-42,27,16], push:55, stun:.3, cancel:true,
+  lkick:    { dur:.36, dmg:5,  hit:[.4,.6],  box:[15,-42,33,16], push:55, stun:.3, cancel:true,
               frames:[[0,'idle0'],[.34,'lkWind'],[.5,'lkHit'],[.66,'lkHit'],[.84,'lkRec'],[1,'idle0']] },
-  hkick:    { dur:.54, dmg:10, hit:[.46,.66], box:[16,-56,30,19], push:117, stun:.46, launch:108,
+  hkick:    { dur:.54, dmg:10, hit:[.46,.66], box:[16,-56,35,19], push:117, stun:.46, launch:108,
               frames:[[0,'idle0'],[.38,'hkWind'],[.56,'hkHit'],[.72,'hkHit'],[.88,'hkRec'],[1,'idle0']] },
   crPunch:  { dur:.32, dmg:4,  hit:[.36,.56], box:[14,-49,25,14], push:38, stun:.24, cancel:true, crouch:true,
               frames:[[0,'crouch'],[.3,'crPunchWind'],[.46,'crPunchHit'],[.64,'crPunchHit'],[.82,'crPunchWind'],[1,'crouch']] },
@@ -985,4 +1062,4 @@ function loop(now) {
   drawScene();
 }
 requestAnimationFrame(loop);
-window.__game = { get fight() { return fight; }, get state() { return state; }, startFight, pressAttack, trySpecial, POSES, ATTACKS, CHARS, HEADS };
+window.__game = { sprites: SPRITES, get fight() { return fight; }, get state() { return state; }, startFight, pressAttack, trySpecial, POSES, ATTACKS, CHARS, HEADS };

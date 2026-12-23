@@ -18,3 +18,8 @@ COMO JOGAR
 
 Arquivos planos (index.html, style.css, script.js, favicon.svg):
 é só subir na raiz do GitHub Pages.
+
+Sprites v6: noel.png e verde.png sao folhas originais 6x4 (24 quadros de
+128px) geradas e recortadas para este jogo — idle, andar, agachar, pulo,
+socos, chutes, giro, projetil, defesa, apanhar, K.O., vitoria e especial.
+O Krampus continua desenhado por codigo.
